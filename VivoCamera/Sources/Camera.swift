@@ -22,6 +22,8 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     private let photo = AVCapturePhotoOutput()
     private var current: AVCaptureDeviceInput?
     private var active = false
+    private var useViT = true
+    @Published var vit = true
     private var wantsProcessing = false
     private var originalData: Data?
     private var rotation: AVCaptureVideoOrientation = .portrait
@@ -141,6 +143,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         status = ""
         error = nil
         viewIndex = 0
+        let choice = vit
         let process = enabled
         switch UIDevice.current.orientation {
         case .landscapeLeft: rotation = .landscapeRight
@@ -155,6 +158,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
             guard self.session.isRunning, let connection = self.photo.connection(with: .video), connection.isActive
             else { self.fail(LocalError("Камера прервана. Повторите съёмку.")); return }
             self.wantsProcessing = process
+            self.useViT = choice
             if connection.isVideoOrientationSupported { connection.videoOrientation = orientation }
             let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
             journal.log("shutter","id=\(settings.uniqueID) lens=\(self.current?.device.deviceType.rawValue ?? "?")")
@@ -176,7 +180,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
             guard process else { return }
             let start = CACurrentMediaTime()
             do {
-                let result = try Processor.shared.run(ui)
+                let result = try Processor.shared.run(ui,vit:self.useViT)
                 let elapsed = CACurrentMediaTime() - start
                 journal.log("processing.complete","seconds=\(elapsed) \(result.1)")
                 DispatchQueue.main.async {

@@ -63,11 +63,11 @@ struct CameraScreen: View {
                             Text("Оригинал").tag(0)
                             Text("Vivo CNR").tag(1)
                             if cam.centerCrop != nil { Text("Центр").tag(3) }
-                            if cam.feature != nil { Text("GAN UNet").tag(2) }
+                            if cam.feature != nil { Text(cam.vit ? "GAN ViT" : "GAN UNet").tag(2) }
                         }.pickerStyle(.segmented).disabled(cam.busy)
                         .onChange(of: cam.viewIndex) { _ in cam.saved = "" }
                     }
-                    if cam.viewIndex == 2 { Text("GAN UNet · полный кадр").font(.caption) }
+                    if cam.viewIndex == 2 { Text(cam.vit ? "GAN ViT · полный кадр" : "GAN UNet · полный кадр").font(.caption) }
                     if cam.viewIndex == 3 { Text("Центр оригинала · 288 × 288").font(.caption) }
                     if cam.busy { ProgressView() }
                     Text(cam.status).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
@@ -78,9 +78,15 @@ struct CameraScreen: View {
                 LinearGradient(colors: [.black.opacity(0.7),.clear,.clear,.black.opacity(0.85)],startPoint:.top,endPoint:.bottom).ignoresSafeArea()
                 VStack {
                     HStack { Spacer(); logs }
+                    if cam.enabled {
+                        Picker("Модель", selection: $cam.vit) {
+                            Text("GAN ViT").tag(true)
+                            Text("GAN UNet").tag(false)
+                        }.pickerStyle(.segmented).disabled(cam.busy)
+                    }
                     Toggle(isOn: $cam.enabled) {
                         VStack(alignment: .leading) {
-                            Text("Vivo GAN UNet").font(.headline)
+                            Text("Vivo Nice Magic").font(.headline)
                             Text("Обработка всего снимка · сравнение с CNR").font(.caption)
                         }
                     }.tint(accent).disabled(cam.busy)

@@ -18,7 +18,7 @@ final class Processor {
         guard let url = Bundle.main.url(forResource: name, withExtension: "mlmodelc")
         else { throw LocalError("Нет модели " + name) }
         let cfg = MLModelConfiguration()
-        cfg.computeUnits = name == "VivoGAN" ? .cpuOnly : .all
+        cfg.computeUnits = ["VivoGAN","VivoViT"].contains(name) ? .cpuOnly : .all
         let m = try MLModel(contentsOf: url, configuration: cfg)
         models[name] = m
         journal.log("model.ready","\(name) units=\(cfg.computeUnits.rawValue) seconds=\(CACurrentMediaTime()-loadStart)")
@@ -31,20 +31,21 @@ final class Processor {
         else { throw LocalError("Неожиданный формат " + out) }
         return y
     }
-    private func restore(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation) throws -> (String,UIImage) {
-        let model = try load("VivoGAN")
+    private func restore(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation, vit: Bool) throws -> (String,UIImage) {
+        let model = try load(vit ? "VivoViT" : "VivoGAN")
+        let title = vit ? "GAN ViT" : "GAN UNet"
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let dest = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
                                   space:space,bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue),
               let dst = dest.data?.assumingMemoryBound(to:UInt8.self)
-        else { throw LocalError("Не удалось выделить память для GAN UNet") }
-        let stats = try GANFrame.run(model,raw,dst,width:w,height:h)
-        guard let cg = dest.makeImage() else { throw LocalError("Не удалось собрать результат GAN UNet") }
-        let info = String(format:"GAN UNet %.2f с · %d блоков · %.4f%% RGB",stats.seconds,stats.blocks,Double(stats.changed)*100/Double(w*h*3))
+        else { throw LocalError("Не удалось выделить память для GAN") }
+        let stats = try GANFrame.run(model,raw,dst,width:w,height:h,vit:vit)
+        guard let cg = dest.makeImage() else { throw LocalError("Не удалось собрать результат GAN") }
+        let info = String(format:"\(title) %.2f с · %d блоков · %.4f%% RGB",stats.seconds,stats.blocks,Double(stats.changed)*100/Double(w*h*3))
         return (info, UIImage(cgImage:cg,scale:1,orientation:orientation))
     }
 
-    func run(_ photo: UIImage) throws -> (UIImage,String,UIImage?) {
+    func run(_ photo: UIImage, vit: Bool) throws -> (UIImage,String,UIImage?) {
         guard let image = photo.cgImage, image.width >= 640, image.height >= 480 else {
             throw LocalError("Для CNR нужен кадр от 640 × 480")
         }
@@ -58,8 +59,8 @@ final class Processor {
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         let diagnostic: String
         var feature: UIImage?
-        do { (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation) }
-        catch { journal.error("gan",error); diagnostic = "Ошибка GAN UNet · " + error.localizedDescription }
+        do { (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,vit:vit) }
+        catch { journal.error("gan",error); diagnostic = "Ошибка GAN · " + error.localizedDescription }
         let net = try load("VivoCNR")
         let x = try MLMultiArray(shape: [1,3,480,640], dataType: .float32)
         let src = x.dataPointer.assumingMemoryBound(to: Float.self)

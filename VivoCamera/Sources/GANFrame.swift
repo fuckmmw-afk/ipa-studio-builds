@@ -9,13 +9,14 @@ enum GANFrame {
         let destination: Int
         let length: Int
     }
-    static func axis(_ n: Int) throws -> [Span] {
-        guard (544...100000).contains(n) else { throw Failure.dimensions }
-        let count = n == 544 ? 1 : (n - 16 + 511) / 512
+    static func axis(_ n: Int, tile: Int = 544) throws -> [Span] {
+        guard [288,544].contains(tile), (tile...100000).contains(n) else { throw Failure.dimensions }
+        let stride = tile-32
+        let count = n == tile ? 1 : (n - 16 + stride-1) / stride
         return (0..<count).map { i in
-            let d = i * 512
-            let origin = i == 0 ? 0 : (i == count-1 ? n-544 : d-16)
-            return Span(start: origin,destination: d,length: i == count-1 ? n-d : 512)
+            let d = i * stride
+            let origin = i == 0 ? 0 : (i == count-1 ? n-tile : d-16)
+            return Span(start: origin,destination: d,length: i == count-1 ? n-d : stride)
         }
     }
     // libvivo_magic.so + 0x4c0d4. Index zero is farthest from the seam.
@@ -46,9 +47,10 @@ enum GANFrame {
         }
     }
     static func run(_ model: MLModel, _ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>,
-                    width: Int, height: Int) throws -> (seconds: Double, blocks: Int, changed: Int) {
-        let rows = try axis(height), columns = try axis(width)
-        let input = try MLMultiArray(shape:[1,3,544,544],dataType:.float32)
+                    width: Int, height: Int, vit: Bool = false) throws -> (seconds: Double, blocks: Int, changed: Int) {
+        let tile = vit ? 288 : 544
+        let rows = try axis(height,tile:tile), columns = try axis(width,tile:tile)
+        let input = try MLMultiArray(shape:[1,3,NSNumber(value:tile),NSNumber(value:tile)],dataType:.float32)
         let x = input.dataPointer.assumingMemoryBound(to:Float.self)
         let a = input.strides.map { $0.intValue }
         let features = try MLDictionaryFeatureProvider(dictionary:["rgb":MLFeatureValue(multiArray:input)])
@@ -63,9 +65,9 @@ enum GANFrame {
             pending.removeAll(keepingCapacity:true)
             for col in columns {
                 try autoreleasepool {
-                    for j in 0..<544 {
+                    for j in 0..<tile {
                         let base = ((row.start+j)*width+col.start)*4
-                        for i in 0..<544 {
+                        for i in 0..<tile {
                             for c in 0..<3 {
                                 x[c*a[1]+j*a[2]+i*a[3]] = Float(src[base+i*4+c])*257
                             }
@@ -73,7 +75,7 @@ enum GANFrame {
                     }
                     let start = ProcessInfo.processInfo.systemUptime
                     guard let output = try model.prediction(from:features).featureValue(for:"restored")?.multiArrayValue,
-                          output.dataType == .float32, output.shape.map({$0.intValue}) == [1,3,544,544]
+                          output.dataType == .float32, output.shape.map({$0.intValue}) == [1,3,tile,tile]
                     else { throw Failure.invalidOutput }
                     seconds += ProcessInfo.processInfo.systemUptime-start
                     let b = output.strides.map { $0.intValue }
@@ -83,7 +85,8 @@ enum GANFrame {
                         let q = (j-row.start)*b[2]+(i-col.start)*b[3]
                         let v = y[q+c*b[1]]
                         guard v.isFinite && v >= 0 && v <= 65535 else { throw Failure.invalidCode }
-                        return min(1,max(0,((v-32768)*5.0324284529779106e-05 + 1)*0.5))
+                        let value = vit ? (v-2590)*0.0008246470824815333 : (v-32768)*5.0324284529779106e-05
+                        return min(1,max(0,(value+1)*0.5))
                     }
                     let top = row.destination, left = col.destination
                     let bottom = top+row.length, right = left+col.length
