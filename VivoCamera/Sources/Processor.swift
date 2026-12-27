@@ -58,12 +58,12 @@ final class Processor {
                 }
             }
         }
-        let maxValue = max(0.0001,magnitude.max() ?? 0)
+        let display = ResponseDisplay.render(magnitude)
         guard let map = CGContext(data: nil, width: 288, height: 288, bitsPerComponent: 8,
                                   bytesPerRow: 288, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
               let dest = map.data?.assumingMemoryBound(to: UInt8.self)
         else { throw LocalError("Ошибка карты отклика") }
-        for i in magnitude.indices { dest[i] = UInt8(clamping: Int((magnitude[i]/maxValue*255).rounded())) }
+        for i in display.indices { dest[i] = display[i] }
         guard let image = map.makeImage() else { throw LocalError("Карта недоступна") }
         return (String(format: "ViT L23 %.2f мс", ms), UIImage(cgImage: image, scale: 1, orientation: orientation))
     }
@@ -88,6 +88,7 @@ final class Processor {
         let src = x.dataPointer.assumingMemoryBound(to: Float.self)
         let xs = x.strides.map { $0.intValue }
         var inference = 0.0
+        var absoluteChange = 0
         // Keep a separate destination so overlapping reads always see the original.
         guard let dest = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
                                    space: space, bitmapInfo: ctx.bitmapInfo.rawValue),
@@ -120,6 +121,7 @@ final class Processor {
                                 let v = data[q+c*os[1]]
                                 guard v.isFinite else { throw LocalError("CNR вернул NaN или Inf") }
                                 dst[p+c] = UInt8((max(0,min(1,v))*255).rounded())
+                                absoluteChange += abs(Int(dst[p+c]) - Int(pixels[p+c]))
                             }
                             dst[p+3] = 255
                         }
@@ -129,6 +131,6 @@ final class Processor {
         }
         guard let cg = dest.makeImage() else { throw LocalError("Ошибка сборки кадра") }
         let result = UIImage(cgImage: cg, scale: photo.scale, orientation: photo.imageOrientation)
-        return (result, String(format: "CNR %.2f с\n%@", inference, diagnostic),feature)
+        return (result, String(format: "CNR %.2f с\n%@\nСреднее изменение RGB %.2f из 255", inference, diagnostic, Double(absoluteChange)/Double(w*h*3)),feature)
     }
 }

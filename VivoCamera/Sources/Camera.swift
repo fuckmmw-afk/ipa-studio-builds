@@ -35,6 +35,15 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     @Published var original: UIImage?
     @Published var processed: UIImage?
     @Published var feature: UIImage?
+    @Published var centerCrop: UIImage?
+    var displayed: UIImage? {
+        switch viewIndex {
+        case 1: return processed
+        case 2: return feature
+        case 3: return centerCrop
+        default: return original
+        }
+    }
     @Published var viewIndex = 0
     @Published var error: String?
     @Published var status = ""
@@ -162,6 +171,10 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
                 DispatchQueue.main.async {
                     self.processed = result.0
                     self.feature = result.2
+                    if let image = ui.cgImage, let crop = image.cropping(to: CGRect(
+                        x: image.width/2-144, y: image.height/2-144, width: 288, height: 288)) {
+                        self.centerCrop = UIImage(cgImage: crop,scale: 1,orientation: ui.imageOrientation)
+                    }
                     self.viewIndex = 1
                     self.status = String(format: "Всего %.2f с · %@", elapsed, result.1)
                     self.busy = false
@@ -187,6 +200,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         originalData = nil
         processed = nil
         feature = nil
+        centerCrop = nil
         viewIndex = 0
         error = nil
         status = ""
@@ -196,7 +210,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         guard !busy, let source = originalData else { return }
         busy = true
         saved = ""
-        let result = viewIndex == 2 ? feature : (viewIndex == 1 ? processed : nil)
+        let result = viewIndex == 0 ? nil : displayed
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { auth in
             guard auth == .authorized || auth == .limited else {
                 self.fail(LocalError("Разрешите добавление снимков в «Фото»")); return

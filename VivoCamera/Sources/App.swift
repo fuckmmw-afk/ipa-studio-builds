@@ -39,7 +39,7 @@ struct CameraScreen: View {
                         Button { cam.save() } label: { Label("Сохранить", systemImage: "square.and.arrow.down") }
                     }.disabled(cam.busy)
                     GeometryReader { geo in
-                        Image(uiImage: cam.viewIndex == 2 ? (cam.feature ?? original) : (cam.viewIndex == 1 ? (cam.processed ?? original) : original))
+                        Image(uiImage: cam.displayed ?? original)
                             .resizable().scaledToFit().scaleEffect(scale)
                             .frame(width: geo.size.width,height: geo.size.height).clipped()
                             .gesture(MagnificationGesture().onChanged { scale = min(8,max(1,baseScale * $0)) }.onEnded { _ in baseScale = scale })
@@ -49,10 +49,13 @@ struct CameraScreen: View {
                         Picker("Сравнение", selection: $cam.viewIndex) {
                             Text("Оригинал").tag(0)
                             Text("Vivo CNR").tag(1)
+                            if cam.centerCrop != nil { Text("Центр").tag(3) }
                             if cam.feature != nil { Text("Карта ViT").tag(2) }
                         }.pickerStyle(.segmented).disabled(cam.busy)
+                        .onChange(of: cam.viewIndex) { _ in cam.saved = "" }
                     }
-                    if cam.viewIndex == 2 { Text("Отклик слоя 23 · центр 288 × 288").font(.caption) }
+                    if cam.viewIndex == 2 { Text("Отклик слоя 23 · автоконтраст · 288 × 288").font(.caption) }
+                    if cam.viewIndex == 3 { Text("Центр оригинала · 288 × 288").font(.caption) }
                     if cam.busy { ProgressView() }
                     Text(cam.status).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
                     if !cam.saved.isEmpty { Text(cam.saved).font(.footnote).foregroundStyle(accent) }
