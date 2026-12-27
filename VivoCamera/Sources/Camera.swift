@@ -45,23 +45,26 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         }
     }
     @Published var viewIndex = 0
-    @Published var error: String?
+    @Published var error: String? { didSet { if let e = error { journal.log("ui.error",e.replacingOccurrences(of: NSHomeDirectory(),with:"~")) } } }
     @Published var status = ""
     @Published var saved = ""
     @Published var denied = false
 
     func start() {
+        journal.log("session.start")
         if !active { UIDevice.current.beginGeneratingDeviceOrientationNotifications() }
         active = true
         AVCaptureDevice.requestAccess(for: .video) { granted in
             DispatchQueue.main.async {
                 guard self.active else { return }
                 self.denied = !granted
+                journal.log("camera.permission",String(granted))
                 guard granted else { self.error = "Разрешите доступ к камере в настройках."; return }
                 let discovery = AVCaptureDevice.DiscoverySession(
                     deviceTypes: [.builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTelephotoCamera],
                     mediaType: .video, position: .unspecified)
                 self.lenses = discovery.devices.map { Lens(device: $0) }
+                journal.log("lenses",self.lenses.map { $0.name }.joined(separator:","))
                 guard let lens = self.lenses.first(where: { $0.id == self.selected }) ??
                     self.lenses.first(where: { $0.device.position == .back && $0.device.deviceType == .builtInWideAngleCamera }) ?? self.lenses.first
                 else { self.error = "Нет доступных камер"; return }
@@ -70,12 +73,14 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         }
     }
     func stop() {
+        journal.log("session.stop")
         active = false
         ready = false
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
         queue.async { self.session.stopRunning() }
     }
     func choose(_ lens: Lens) {
+        journal.log("lens.select",lens.name)
         ready = false
         error = nil
         queue.async {
@@ -110,6 +115,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
                     self.selected = lens.id
                     self.zoom = 1
                     self.limit = maximum
+                    journal.log("lens.ready","\(lens.name) max=\(maximum)")
                     self.ready = self.active
                 }
             } catch { self.fail(error) }
@@ -124,6 +130,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
                 try d.lockForConfiguration()
                 defer { d.unlockForConfiguration() }
                 d.videoZoomFactor = min(d.maxAvailableVideoZoomFactor, max(d.minAvailableVideoZoomFactor, CGFloat(factor)))
+                journal.log("zoom",String(Double(d.videoZoomFactor)))
             } catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
         }
     }
@@ -143,18 +150,21 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         default: break
         }
         let orientation = rotation
+        journal.log("capture.begin","process=\(process) zoom=\(zoom) rotation=\(orientation.rawValue) thermal=\(ProcessInfo.processInfo.thermalState.rawValue)")
         queue.async {
             guard self.session.isRunning, let connection = self.photo.connection(with: .video), connection.isActive
             else { self.fail(LocalError("Камера прервана. Повторите съёмку.")); return }
             self.wantsProcessing = process
             if connection.isVideoOrientationSupported { connection.videoOrientation = orientation }
             let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            journal.log("shutter","id=\(settings.uniqueID) lens=\(self.current?.device.deviceType.rawValue ?? "?")")
             self.photo.capturePhoto(with: settings, delegate: self)
         }
     }
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto image: AVCapturePhoto, error: Error?) {
         guard error == nil, let data = image.fileDataRepresentation(), let ui = UIImage(data: data)
         else { fail(error ?? LocalError("Не удалось получить фотографию")); return }
+        journal.log("jpeg","id=\(image.resolvedSettings.uniqueID) bytes=\(data.count) size=\(ui.size) orientation=\(ui.imageOrientation.rawValue)")
         queue.async {
             let process = self.wantsProcessing
             DispatchQueue.main.async {
@@ -168,6 +178,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
             do {
                 let result = try Processor.shared.run(ui)
                 let elapsed = CACurrentMediaTime() - start
+                journal.log("processing.complete","seconds=\(elapsed) \(result.1)")
                 DispatchQueue.main.async {
                     self.processed = result.0
                     self.feature = result.2
@@ -182,6 +193,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
             } catch {
                 DispatchQueue.main.async {
                     self.status = String(format: "Сбой через %.2f с", CACurrentMediaTime() - start)
+                    journal.error("processing",error)
                     self.error = error.localizedDescription
                     self.busy = false
                 }
@@ -189,12 +201,15 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         }
     }
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        journal.log("capture.end","id=\(resolvedSettings.uniqueID) ok=\(error == nil)")
         if let error = error { fail(error) }
     }
     func fail(_ issue: Error) {
+        journal.error("camera",issue)
         DispatchQueue.main.async { self.busy = false; self.error = issue.localizedDescription }
     }
     func close() {
+        journal.log("review.close")
         guard !busy else { return }
         original = nil
         originalData = nil
@@ -211,7 +226,9 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         busy = true
         saved = ""
         let result = viewIndex == 0 ? nil : displayed
+        journal.log("save.begin","view=\(viewIndex)")
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { auth in
+            journal.log("photos.permission",String(auth.rawValue))
             guard auth == .authorized || auth == .limited else {
                 self.fail(LocalError("Разрешите добавление снимков в «Фото»")); return
             }
@@ -223,6 +240,8 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
             PHPhotoLibrary.shared().performChanges({
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
             }) { ok, err in
+                journal.log("save.end",String(ok))
+                if let err = err { journal.error("save",err) }
                 DispatchQueue.main.async {
                     self.busy = false
                     if ok { self.saved = result == nil ? "Оригинал сохранён" : "Изображение сохранено" }

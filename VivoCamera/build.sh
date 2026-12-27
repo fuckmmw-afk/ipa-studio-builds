@@ -6,6 +6,8 @@ trap 'rm -rf "$dd"' EXIT
 for model in Models/*.mlpackage; do mkdir -p "$model/Data/com.apple.CoreML/weights"; done
 cat Sources/ResponseDisplay.swift Tests/Display.swift > "$dd/Display.swift"
 xcrun swift "$dd/Display.swift"
+cat Sources/Journal.swift Tests/Journal.swift > "$dd/JournalTest.swift"
+xcrun swift "$dd/JournalTest.swift"
 xcrun swift Tests/Check.swift
 xcodebuild -project VivoCamera.xcodeproj -scheme VivoCamera -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$dd" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
 mkdir -p "$dd/Payload"

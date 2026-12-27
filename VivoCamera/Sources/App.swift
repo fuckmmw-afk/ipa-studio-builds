@@ -26,6 +26,17 @@ struct CameraScreen: View {
     @Environment(\.scenePhase) private var phase
     @State private var scale: CGFloat = 1
     @State private var baseScale: CGFloat = 1
+    @State private var share = false
+    @State private var report: URL?
+    private var logs: some View {
+        Button {
+            do {
+                journal.log("journal.export")
+                report = try journal.snapshot()
+                share = true
+            } catch { cam.error = "Ошибка экспорта журнала · " + error.localizedDescription }
+        } label: { Label("Лог", systemImage: "square.and.arrow.up") }
+    }
     private let accent = Color(red: 0.95, green: 0.83, blue: 0.37)
     var body: some View {
         ZStack {
@@ -35,6 +46,8 @@ struct CameraScreen: View {
                 VStack(spacing: 12) {
                     HStack {
                         Button { cam.close(); scale = 1; baseScale = 1 } label: { Label("Камера", systemImage: "chevron.left") }
+                        Spacer()
+                        logs
                         Spacer()
                         Button { cam.save() } label: { Label("Сохранить", systemImage: "square.and.arrow.down") }
                     }.disabled(cam.busy)
@@ -54,7 +67,7 @@ struct CameraScreen: View {
                         }.pickerStyle(.segmented).disabled(cam.busy)
                         .onChange(of: cam.viewIndex) { _ in cam.saved = "" }
                     }
-                    if cam.viewIndex == 2 { Text("Отклик слоя 58 · автоконтраст · 288 × 288").font(.caption) }
+                    if cam.viewIndex == 2 { Text("Слой 96 · автоконтраст · 144 × 144").font(.caption) }
                     if cam.viewIndex == 3 { Text("Центр оригинала · 288 × 288").font(.caption) }
                     if cam.busy { ProgressView() }
                     Text(cam.status).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
@@ -64,10 +77,11 @@ struct CameraScreen: View {
             } else {
                 LinearGradient(colors: [.black.opacity(0.7),.clear,.clear,.black.opacity(0.85)],startPoint:.top,endPoint:.bottom).ignoresSafeArea()
                 VStack {
+                    HStack { Spacer(); logs }
                     Toggle(isOn: $cam.enabled) {
                         VStack(alignment: .leading) {
                             Text("Vivo CNR").font(.headline)
-                            Text("Диагностика GAN ViT · слои 23, 36, 49, 58").font(.caption)
+                            Text("Диагностика GAN ViT · 7 свёрток до L96").font(.caption)
                         }
                     }.tint(accent).disabled(cam.busy)
                     Spacer()
@@ -101,8 +115,27 @@ struct CameraScreen: View {
                 }.padding()
             }
         }.tint(accent).statusBarHidden()
-        .onAppear { cam.start() }
+        .sheet(isPresented: $share) {
+            if let report = report { ExportSheet(url: report) }
+        }
+        .onAppear {
+            let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+            journal.log("app.open","build=\(build) iOS=\(UIDevice.current.systemVersion) ram=\(ProcessInfo.processInfo.physicalMemory)")
+            cam.start()
+        }
+        .onChange(of: cam.enabled) { journal.log("processing.toggle",String($0)) }
+        .onChange(of: cam.viewIndex) { journal.log("view",String($0)) }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in journal.log("memory.warning") }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in journal.log("thermal",String(ProcessInfo.processInfo.thermalState.rawValue)) }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.runtimeErrorNotification, object: cam.session)) { note in
+            if let error = note.userInfo?[AVCaptureSessionErrorKey] as? NSError { journal.error("session",error); cam.fail(error) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.wasInterruptedNotification, object: cam.session)) { note in
+            journal.log("session.interrupted",String(describing: note.userInfo?[AVCaptureSessionInterruptionReasonKey]))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureSession.interruptionEndedNotification, object: cam.session)) { _ in journal.log("session.resumed") }
         .onChange(of: phase) { p in
+            journal.log("phase",String(describing:p))
             if p == .active { cam.start() }
             else if p == .background { cam.stop() }
         }
@@ -113,4 +146,12 @@ struct CameraScreen: View {
                 .padding(10).background(.black.opacity(0.8),in: RoundedRectangle(cornerRadius: 12))
         }
     }
+}
+
+struct ExportSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
