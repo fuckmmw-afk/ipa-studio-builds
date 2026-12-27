@@ -41,6 +41,23 @@ func test() throws {
         print("RGB",name,ref.count,"mismatch",mismatch,"peak",peak,"time",Date().timeIntervalSince(start))
         errors += mismatch
     }
+    for n in [544,545,1024,1040,1041,3024,4032] {
+        let spans = try GANFrame.axis(n)
+        var pos = 0
+        for span in spans {
+            precondition(span.destination == pos && span.start >= 0 && span.start + 544 <= n)
+            precondition(pos >= span.start && pos + span.length <= span.start + 544)
+            pos += span.length
+        }
+        precondition(pos == n)
+    }
+    let width = 1031, height = 769
+    let src = (0..<(width*height*4)).map { UInt8(truncatingIfNeeded: $0/4) }
+    var dst = [UInt8](repeating:0,count:src.count)
+    let stats = try GANFrame.run(model,src,&dst,width:width,height:height)
+    precondition(stats.blocks == 4)
+    for i in stride(from:3,to:dst.count,by:4) { precondition(dst[i] == 255) }
+    print("Whole frame",width,height,stats)
     if errors > 0 { exit(1) }
 }
 do { try test() } catch { print(error); exit(1) }
