@@ -21,6 +21,7 @@ func compare(_ name: String, _ input: [Int], _ output: [Int]) throws {
     }
     let f = try MLDictionaryFeatureProvider(dictionary:["codes":MLFeatureValue(multiArray:x)])
     let start = Date()
+    print(name, model.modelDescription.outputDescriptionsByName.keys)
     let result = try model.prediction(from:f).featureValue(for:"result")!.multiArrayValue!
     precondition(result.shape.map{$0.intValue} == output && result.dataType == .float32)
     let ref = try reference(name+".ref")
@@ -42,12 +43,14 @@ func compare(_ name: String, _ input: [Int], _ output: [Int]) throws {
     print("Codec",name,ref.count,"peak",peak,"mae",mae,"time",Date().timeIntervalSince(start))
     precondition(mae < 2 && peak < 64)
 }
+setbuf(stdout, nil)
 for branch in SDProfile.allCases {
     let n = branch.channels * 4800
     let x = (0..<n).map { UInt16(truncatingIfNeeded:$0*971) }
     let e = (0..<n).map { UInt16(truncatingIfNeeded:$0*719) }
     let y = try branch.step(x,e)
     let expected = try reference(branch.rawValue+".step")
+    print(branch,"step mismatches",zip(y,expected).filter { $0.0 != $0.1 }.count)
     precondition(y == expected)
     print("SD step exact",branch,n)
     let rgb = [1,3,480,640], latent = [1,branch.channels,60,80]

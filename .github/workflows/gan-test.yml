@@ -14,4 +14,4 @@ jobs:
           persist-credentials: false
       - run: cd GANTests && cp Compare.swift "$RUNNER_TEMP/main.swift" && xcrun swiftc -O "$RUNNER_TEMP/main.swift" Fusion.swift ../VivoCamera/Sources/GANFrame.swift -o "$RUNNER_TEMP/compare" && "$RUNNER_TEMP/compare"
       - run: xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" VivoCamera/Sources/*.swift
-      - run: cd SDTests && xcrun swiftc -O main.swift ../VivoCamera/Sources/SDStep.swift -o "$RUNNER_TEMP/codec" && "$RUNNER_TEMP/codec"
+      - run: cd SDTests && xcrun swiftc -g main.swift ../VivoCamera/Sources/SDStep.swift -o "$RUNNER_TEMP/codec" && "$RUNNER_TEMP/codec"
