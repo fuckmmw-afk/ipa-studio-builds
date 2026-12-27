@@ -10,7 +10,7 @@ app="$dd/Payload/VivoCamera.app"
 ditto "$dd/Build/Products/Release-iphoneos/VivoCamera.app" "$app"
 test -x "$app/VivoCamera"
 plutil -lint "$app/Info.plist"
-lipo -verify_arch arm64 "$app/VivoCamera"
+lipo "$app/VivoCamera" -verify_arch arm64
 for model in Models/*.mlpackage; do test -d "$app/$(basename "$model" .mlpackage).mlmodelc"; done
 test ! -e "$app/embedded.mobileprovision"
 test ! -e "$app/_CodeSignature"
