@@ -2,6 +2,7 @@ import CoreML
 import Foundation
 
 func test() throws {
+    try testFusion()
     let url = try MLModel.compileModel(at: URL(fileURLWithPath:"../VivoCamera/Models/VivoGAN.mlpackage"))
     defer { try? FileManager.default.removeItem(at:url) }
     let cfg = MLModelConfiguration()

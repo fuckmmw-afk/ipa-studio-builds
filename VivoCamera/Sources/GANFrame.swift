@@ -18,6 +18,33 @@ enum GANFrame {
             return Span(start: origin,destination: d,length: i == count-1 ? n-d : 512)
         }
     }
+    // libvivo_magic.so + 0x4c0d4. Index zero is farthest from the seam.
+    static let weights: [Float] = {
+        func g(_ i: Int) -> Float {
+            let t = (Float(i)+2)/4
+            return expf(-0.5*t*t)
+        }
+        let norm: Float = 0.5/(1-g(15))
+        return (0..<16).map { 1-norm*(1-g($0)) }
+    }()
+    struct Edge {
+        let x, y, w, h: Int
+        let horizontal, reverse: Bool
+        let values: [Float]
+        func apply(_ pixels: inout [Float], width: Int, base: Int) {
+            for j in 0..<h {
+                for i in 0..<w {
+                    let k = horizontal ? j : i
+                    let a = GANFrame.weights[reverse ? 15-k : k]
+                    let p = ((y-base+j)*width+x+i)*3
+                    let q = (j*w+i)*3
+                    for c in 0..<3 {
+                        pixels[p+c] = a*pixels[p+c] + (1-a)*values[q+c]
+                    }
+                }
+            }
+        }
+    }
     static func run(_ model: MLModel, _ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>,
                     width: Int, height: Int) throws -> (seconds: Double, blocks: Int, changed: Int) {
         let rows = try axis(height), columns = try axis(width)
@@ -26,7 +53,14 @@ enum GANFrame {
         let a = input.strides.map { $0.intValue }
         let features = try MLDictionaryFeatureProvider(dictionary:["rgb":MLFeatureValue(multiArray:input)])
         var seconds = 0.0, changed = 0
+        var pending = [Edge]()
+        var carry = [Float]()
         for row in rows {
+            let base = max(0,row.destination-16)
+            var band = carry
+            band.append(contentsOf: repeatElement(Float.zero,count:row.length*width*3))
+            var current = pending
+            pending.removeAll(keepingCapacity:true)
             for col in columns {
                 try autoreleasepool {
                     for j in 0..<544 {
@@ -45,23 +79,52 @@ enum GANFrame {
                     let b = output.strides.map { $0.intValue }
                     let y = output.dataPointer.assumingMemoryBound(to:Float.self)
                     defer { withExtendedLifetime(output) {} }
-                    for j in row.destination..<(row.destination+row.length) {
-                        for i in col.destination..<(col.destination+col.length) {
-                            let off = (j*width+i)*4
-                            let q = (j-row.start)*b[2]+(i-col.start)*b[3]
-                            for c in 0..<3 {
-                                let v = y[q+c*b[1]]
-                                guard v.isFinite && v >= 0 && v <= 65535 else { throw Failure.invalidCode }
-                                let channel = ((v-32768)*5.0324284529779106e-05 + 1)*127.5
-                                let byte = UInt8(min(255,max(0,channel)).rounded())
-                                dst[off+c] = byte
-                                if src[off+c] != byte { changed += 1 }
-                            }
-                            dst[off+3] = 255
+                    func sample(_ i: Int, _ j: Int, _ c: Int) throws -> Float {
+                        let q = (j-row.start)*b[2]+(i-col.start)*b[3]
+                        let v = y[q+c*b[1]]
+                        guard v.isFinite && v >= 0 && v <= 65535 else { throw Failure.invalidCode }
+                        return min(1,max(0,((v-32768)*5.0324284529779106e-05 + 1)*0.5))
+                    }
+                    let top = row.destination, left = col.destination
+                    let bottom = top+row.length, right = left+col.length
+                    for j in top..<bottom {
+                        for i in left..<right {
+                            let p = ((j-base)*width+i)*3
+                            for c in 0..<3 { band[p+c] = try sample(i,j,c) }
                         }
                     }
+                    func edge(_ x0:Int, _ y0:Int, _ w:Int, _ h:Int, _ horizontal:Bool, _ reverse:Bool) throws -> Edge {
+                        var v = [Float]()
+                        v.reserveCapacity(w*h*3)
+                        for j in y0..<(y0+h) {
+                            for i in x0..<(x0+w) {
+                                for c in 0..<3 { v.append(try sample(i,j,c)) }
+                            }
+                        }
+                        return Edge(x:x0,y:y0,w:w,h:h,horizontal:horizontal,reverse:reverse,values:v)
+                    }
+                    if top > 0 { current.append(try edge(left,top-16,col.length,16,true,false)) }
+                    if left > 0 { current.append(try edge(left-16,top,16,row.length,false,false)) }
+                    if right < width { current.append(try edge(right,top,16,row.length,false,true)) }
+                    if bottom < height { pending.append(try edge(left,bottom,col.length,16,true,true)) }
                 }
             }
+            for edge in current { edge.apply(&band,width:width,base:base) }
+            let end = row.destination+row.length
+            let stop = end == height ? end : end-16
+            for j in base..<stop {
+                for i in 0..<width {
+                    let off = (j*width+i)*4
+                    let p = ((j-base)*width+i)*3
+                    for c in 0..<3 {
+                        let byte = UInt8((band[p+c]*255).rounded())
+                        dst[off+c] = byte
+                        if src[off+c] != byte { changed += 1 }
+                    }
+                    dst[off+3] = 255
+                }
+            }
+            if stop < end { carry = Array(band.suffix(16*width*3)) }
         }
         return (seconds,rows.count*columns.count,changed)
     }
