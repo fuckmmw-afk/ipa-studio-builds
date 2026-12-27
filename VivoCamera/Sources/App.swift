@@ -54,7 +54,7 @@ struct CameraScreen: View {
                         }.pickerStyle(.segmented).disabled(cam.busy)
                         .onChange(of: cam.viewIndex) { _ in cam.saved = "" }
                     }
-                    if cam.viewIndex == 2 { Text("Отклик слоя 23 · автоконтраст · 288 × 288").font(.caption) }
+                    if cam.viewIndex == 2 { Text("Отклик слоя 58 · автоконтраст · 288 × 288").font(.caption) }
                     if cam.viewIndex == 3 { Text("Центр оригинала · 288 × 288").font(.caption) }
                     if cam.busy { ProgressView() }
                     Text(cam.status).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
@@ -67,7 +67,7 @@ struct CameraScreen: View {
                     Toggle(isOn: $cam.enabled) {
                         VStack(alignment: .leading) {
                             Text("Vivo CNR").font(.headline)
-                            Text("Диагностика GAN ViT · слой 23").font(.caption)
+                            Text("Диагностика GAN ViT · слои 23, 36, 49, 58").font(.caption)
                         }
                     }.tint(accent).disabled(cam.busy)
                     Spacer()

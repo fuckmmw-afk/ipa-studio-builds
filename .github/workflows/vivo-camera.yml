@@ -27,4 +27,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "vivo-camera-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" VivoCamera/dist/* --target "$GITHUB_SHA" --title "Vivo Camera #$GITHUB_RUN_NUMBER" --notes "Unsigned arm64, iOS 16+. Vivo CNR and experimental GAN ViT L23 diagnostic. Requires signing. Full GAN ViT not included." --latest=false
+          gh release create "vivo-camera-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" VivoCamera/dist/* --target "$GITHUB_SHA" --title "Vivo Camera #$GITHUB_RUN_NUMBER" --notes "Unsigned arm64, iOS 16+. Vivo CNR and experimental GAN ViT four-layer diagnostic through L58. Requires signing. Full GAN ViT not included." --latest=false

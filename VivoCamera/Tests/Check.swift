@@ -10,8 +10,14 @@ func check(_ name: String, _ input: [Int], _ output: [Int], _ key: String, _ tol
     let model = try MLModel(contentsOf: url, configuration: cfg)
     let x = try MLMultiArray(shape: input.map { NSNumber(value: $0) }, dataType: .float32)
     let p = x.dataPointer.assumingMemoryBound(to: Float.self)
-    for i in 0..<x.count {
-        p[i] = name == "VivoCNR" ? Float(i % 251)/250 : Float(i % 251 - 125)/128
+    if name == "ViTStem" {
+        let noise = try Data(contentsOf: URL(fileURLWithPath: "Tests/noise.u16"))
+        guard noise.count == x.count*2 else { throw TestError.invalid("input") }
+        noise.withUnsafeBytes { bytes in
+            for i in 0..<x.count { p[i] = Float(bytes.loadUnaligned(fromByteOffset: i*2, as: UInt16.self)) }
+        }
+    } else {
+        for i in 0..<x.count { p[i] = Float(i % 251)/250 }
     }
     let f = try MLDictionaryFeatureProvider(dictionary: ["rgb": MLFeatureValue(multiArray: x)])
     guard let y = try model.prediction(from: f).featureValue(for: key)?.multiArrayValue,
@@ -37,5 +43,5 @@ func check(_ name: String, _ input: [Int], _ output: [Int], _ key: String, _ tol
 }
 do {
     try check("VivoCNR",[1,3,480,640],[1,3,480,640],"filtered",0.000002)
-    try check("ViTStem",[1,3,288,288],[1,32,288,288],"response",0.0001)
+    try check("ViTStem",[1,3,288,288],[1,16,288,288],"response",0)
 } catch { print(error); exit(1) }

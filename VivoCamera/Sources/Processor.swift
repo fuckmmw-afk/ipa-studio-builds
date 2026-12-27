@@ -16,7 +16,7 @@ final class Processor {
         guard let url = Bundle.main.url(forResource: name, withExtension: "mlmodelc")
         else { throw LocalError("Нет модели " + name) }
         let cfg = MLModelConfiguration()
-        cfg.computeUnits = .all
+        cfg.computeUnits = name == "ViTStem" ? .cpuOnly : .all
         let m = try MLModel(contentsOf: url, configuration: cfg)
         models[name] = m
         return m
@@ -28,7 +28,7 @@ final class Processor {
         else { throw LocalError("Неожиданный формат " + out) }
         return y
     }
-    // Diagnostic view of the pre-requantization L23 response, on a separate crop.
+    // Diagnostic view of the quantized L58 response, on a separate crop.
     private func probe(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation) throws -> (String,UIImage) {
         let net = try load("ViTStem")
         let x = try MLMultiArray(shape: [1,3,288,288], dataType: .float32)
@@ -38,23 +38,23 @@ final class Processor {
             for i in 0..<288 {
                 let p = ((h/2-144+j)*w+w/2-144+i)*4
                 for c in 0..<3 {
-                    px[c*s[1]+j*s[2]+i*s[3]] = Float(Int(raw[p+c])*257-32768) / 32768
+                    px[c*s[1]+j*s[2]+i*s[3]] = Float(Int(raw[p+c])*257)
                 }
             }
         }
         let start = CACurrentMediaTime()
-        let y = try predict(net,x,"rgb","response",[1,32,288,288])
+        let y = try predict(net,x,"rgb","response",[1,16,288,288])
         let ms = (CACurrentMediaTime() - start) * 1000
         let strides = y.strides.map { $0.intValue }
         let ptr = y.dataPointer.assumingMemoryBound(to: Float.self)
         defer { withExtendedLifetime(y) {} }
         var magnitude = [Float](repeating: 0, count: 288*288)
-        for c in 0..<32 {
+        for c in 0..<16 {
             for j in 0..<288 {
                 for i in 0..<288 {
                     let v = ptr[c*strides[1]+j*strides[2]+i*strides[3]]
-                    guard v.isFinite else { throw LocalError("ViT L23 вернул NaN или Inf") }
-                    magnitude[j*288+i] += abs(v)
+                    guard v.isFinite else { throw LocalError("ViT L23–58 вернул NaN или Inf") }
+                    magnitude[j*288+i] += abs(v - 30716)
                 }
             }
         }
@@ -65,7 +65,7 @@ final class Processor {
         else { throw LocalError("Ошибка карты отклика") }
         for i in display.indices { dest[i] = display[i] }
         guard let image = map.makeImage() else { throw LocalError("Карта недоступна") }
-        return (String(format: "ViT L23 %.2f мс", ms), UIImage(cgImage: image, scale: 1, orientation: orientation))
+        return (String(format: "ViT L23–58 %.2f мс", ms), UIImage(cgImage: image, scale: 1, orientation: orientation))
     }
 
     func run(_ photo: UIImage) throws -> (UIImage,String,UIImage?) {
@@ -82,7 +82,7 @@ final class Processor {
         let diagnostic: String
         var feature: UIImage?
         do { (diagnostic,feature) = try probe(pixels,w,h,photo.imageOrientation) }
-        catch { diagnostic = "Ошибка ViT L23 · " + error.localizedDescription }
+        catch { diagnostic = "Ошибка ViT L23–58 · " + error.localizedDescription }
         let net = try load("VivoCNR")
         let x = try MLMultiArray(shape: [1,3,480,640], dataType: .float32)
         let src = x.dataPointer.assumingMemoryBound(to: Float.self)
