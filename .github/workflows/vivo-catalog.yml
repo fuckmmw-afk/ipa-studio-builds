@@ -1,0 +1,73 @@
+name: Vivo Camera catalog
+on:
+  workflow_run:
+    workflows: ['Vivo Camera']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: vivo-camera-catalog
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: main
+      - name: Fetch latest successful main build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=$(gh run list -w vivo-camera.yml --branch main --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          test -n "$run"
+          gh run download "$run" -n VivoCamera-unsigned -D kit
+          cd kit
+          sha256sum -c SHA256.txt
+          cp ../vivo-catalog/{publish.py,README.md} .
+      - name: Test merge using a fresh copy of the public catalog
+        run: |
+          curl -fsSL --retry 3 https://fuckmmw.space/repo/source.json -o "$RUNNER_TEMP/source.json"
+          python3 vivo-catalog/check.py kit/VivoCamera.ipa "$RUNNER_TEMP/source.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VivoCamera-catalog-kit
+          path: kit/*
+          if-no-files-found: error
+      - name: Send IPA through restricted publishing account
+        id: upload
+        env:
+          HOST: ${{ vars.VIVO_REPO_HOST }}
+          PORT: ${{ vars.VIVO_REPO_PORT || '22' }}
+          LOGIN: ${{ vars.VIVO_REPO_USER }}
+          PRIVATE_KEY: ${{ secrets.VIVO_REPO_KEY }}
+          HOST_KEY: ${{ secrets.VIVO_REPO_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$HOST" || -z "$LOGIN" || -z "$PRIVATE_KEY" || -z "$HOST_KEY" ]]; then
+            echo "::warning::Catalog package prepared. No site upload. Configure VIVO_REPO access."
+            echo '### Site upload skipped. Only the catalog package was prepared.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$LOGIN" =~ ^[a-z_][a-z0-9_-]*$ && "$PORT" =~ ^[0-9]+$ ]]
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" > "$dir/key"
+          printf '%s\n' "$HOST_KEY" > "$dir/known_hosts"
+          unset PRIVATE_KEY HOST_KEY
+          ssh -T -i "$dir/key" -p "$PORT" -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts" "$LOGIN@$HOST" publish-vivo <kit/VivoCamera.ipa
+          echo "sent=true" >> "$GITHUB_OUTPUT"
+      - name: Verify the public catalog and download
+        if: steps.upload.outputs.sent == 'true'
+        run: |
+          python3 vivo-catalog/verify.py kit/VivoCamera.ipa | tee -a "$GITHUB_STEP_SUMMARY"
