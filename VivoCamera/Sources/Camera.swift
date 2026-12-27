@@ -186,7 +186,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
                         x: image.width/2-144, y: image.height/2-144, width: 288, height: 288)) {
                         self.centerCrop = UIImage(cgImage: crop,scale: 1,orientation: ui.imageOrientation)
                     }
-                    self.viewIndex = 1
+                    self.viewIndex = result.2 == nil ? 1 : 2
                     self.status = String(format: "Всего %.2f с · %@", elapsed, result.1)
                     self.busy = false
                 }

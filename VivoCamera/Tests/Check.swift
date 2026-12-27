@@ -43,5 +43,4 @@ func check(_ name: String, _ input: [Int], _ output: [Int], _ key: String, _ tol
 }
 do {
     try check("VivoCNR",[1,3,480,640],[1,3,480,640],"filtered",0.000002)
-    try check("ViTStem",[1,3,288,288],[1,32,144,144],"response",0)
 } catch { print(error); exit(1) }

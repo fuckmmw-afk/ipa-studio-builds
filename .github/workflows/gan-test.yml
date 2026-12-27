@@ -12,4 +12,5 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: cd GANTests && cp Compare.swift "$RUNNER_TEMP/main.swift" && xcrun swiftc -O "$RUNNER_TEMP/main.swift" GANFrame.swift -o "$RUNNER_TEMP/compare" && "$RUNNER_TEMP/compare"
+      - run: cd GANTests && cp Compare.swift "$RUNNER_TEMP/main.swift" && xcrun swiftc -O "$RUNNER_TEMP/main.swift" ../VivoCamera/Sources/GANFrame.swift -o "$RUNNER_TEMP/compare" && "$RUNNER_TEMP/compare"
+      - run: xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" VivoCamera/Sources/*.swift

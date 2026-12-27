@@ -9,6 +9,9 @@ xcrun swift "$dd/Display.swift"
 cat Sources/Journal.swift Tests/Journal.swift > "$dd/JournalTest.swift"
 xcrun swift "$dd/JournalTest.swift"
 xcrun swift Tests/Check.swift
+cp ../GANTests/Compare.swift "$dd/main.swift"
+xcrun swiftc -O "$dd/main.swift" Sources/GANFrame.swift -o "$dd/parity"
+(cd ../GANTests && "$dd/parity")
 xcodebuild -project VivoCamera.xcodeproj -scheme VivoCamera -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$dd" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
 mkdir -p "$dd/Payload"
 app="$dd/Payload/VivoCamera.app"

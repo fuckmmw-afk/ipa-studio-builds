@@ -63,11 +63,11 @@ struct CameraScreen: View {
                             Text("Оригинал").tag(0)
                             Text("Vivo CNR").tag(1)
                             if cam.centerCrop != nil { Text("Центр").tag(3) }
-                            if cam.feature != nil { Text("Карта ViT").tag(2) }
+                            if cam.feature != nil { Text("GAN UNet").tag(2) }
                         }.pickerStyle(.segmented).disabled(cam.busy)
                         .onChange(of: cam.viewIndex) { _ in cam.saved = "" }
                     }
-                    if cam.viewIndex == 2 { Text("Слой 96 · автоконтраст · 144 × 144").font(.caption) }
+                    if cam.viewIndex == 2 { Text("GAN UNet · полный кадр").font(.caption) }
                     if cam.viewIndex == 3 { Text("Центр оригинала · 288 × 288").font(.caption) }
                     if cam.busy { ProgressView() }
                     Text(cam.status).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
@@ -80,8 +80,8 @@ struct CameraScreen: View {
                     HStack { Spacer(); logs }
                     Toggle(isOn: $cam.enabled) {
                         VStack(alignment: .leading) {
-                            Text("Vivo CNR").font(.headline)
-                            Text("Диагностика GAN ViT · 7 свёрток до L96").font(.caption)
+                            Text("Vivo GAN UNet").font(.headline)
+                            Text("Обработка всего снимка · сравнение с CNR").font(.caption)
                         }
                     }.tint(accent).disabled(cam.busy)
                     Spacer()
