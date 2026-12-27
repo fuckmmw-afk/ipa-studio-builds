@@ -1,0 +1,46 @@
+import CoreML
+import Foundation
+
+func test() throws {
+    let url = try MLModel.compileModel(at: URL(fileURLWithPath:"VivoGAN.mlpackage"))
+    defer { try? FileManager.default.removeItem(at:url) }
+    let cfg = MLModelConfiguration()
+    cfg.computeUnits = .cpuOnly
+    let model = try MLModel(contentsOf:url,configuration:cfg)
+    let n = 544
+    let shape = [1,3,n,n]
+    let input = try MLMultiArray(shape:shape.map{ NSNumber(value:$0) },dataType:.float32)
+    let p = input.dataPointer.assumingMemoryBound(to:Float.self)
+    let f = try MLDictionaryFeatureProvider(dictionary:["rgb": MLFeatureValue(multiArray:input)])
+    var errors = 0
+    for name in ["noise","ramp"] {
+        func codes(_ suffix:String) throws -> [UInt16] {
+            let d = try Data(contentsOf:URL(fileURLWithPath:name+suffix))
+            precondition(d.count == n*n*6)
+            return d.withUnsafeBytes { Array($0.bindMemory(to:UInt16.self)) }
+        }
+        let x = try codes(".raw")
+        let ref = try codes(".out")
+        for i in x.indices { p[i/3+i%3*n*n] = Float(x[i]) }
+        let start = Date()
+        let result = try model.prediction(from:f).featureValue(for:"restored")!.multiArrayValue!
+        precondition(result.shape.map{$0.intValue} == shape && result.dataType == .float32)
+        let s = result.strides.map{$0.intValue}
+        let q = result.dataPointer.assumingMemoryBound(to:Float.self)
+        var peak: Float = 0
+        var mismatch = 0
+        withExtendedLifetime(result) {
+            for i in ref.indices {
+                let v = q[i%3*s[1]+i/3/n*s[2]+i/3%n*s[3]]
+                precondition(v.isFinite)
+                let delta = abs(v-Float(ref[i]))
+                peak = max(peak,delta)
+                if delta != 0 { mismatch += 1 }
+            }
+        }
+        print("RGB",name,ref.count,"mismatch",mismatch,"peak",peak,"time",Date().timeIntervalSince(start))
+        errors += mismatch
+    }
+    if errors > 0 { exit(1) }
+}
+do { try test() } catch { print(error); exit(1) }

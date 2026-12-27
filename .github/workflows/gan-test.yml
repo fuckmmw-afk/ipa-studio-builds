@@ -1,0 +1,15 @@
+name: GAN RGB parity
+on:
+  push:
+    branches: [gan-unet-rgb]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: macos-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cd GANTests && xcrun swiftc -O Compare.swift -o "$RUNNER_TEMP/compare" && "$RUNNER_TEMP/compare"
