@@ -4,17 +4,36 @@ import hashlib
 import json
 import sys
 import time
-import urllib.request
+import subprocess
 from pathlib import Path
 from publish import BASE, BUNDLE, inspect_ipa, require
 
 data = Path(sys.argv[1]).read_bytes()
 v, b, _, _ = inspect_ipa(data)
 url = BASE + f"ipa/{BUNDLE}/VivoCamera-{v}-{b}.ipa"
+
+
+def download(address):
+    return subprocess.check_output(
+        [
+            "curl",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "30",
+            "--proto",
+            "=https",
+            "--max-filesize",
+            str(max(8 * 1024**2, len(data))),
+            address,
+        ]
+    )
+
+
 for attempt in range(6):
     try:
-        with urllib.request.urlopen(BASE + "source.json", timeout=20) as f:
-            doc = json.load(f)
+        doc = json.loads(download(BASE + "source.json"))
         (app,) = [a for a in doc["apps"] if a.get("bundleIdentifier") == BUNDLE]
         require(
             app["downloadURL"] == app["versions"][0]["downloadURL"] == url, "public URL"
@@ -23,8 +42,7 @@ for attempt in range(6):
             app["size"] == len(data) and app["versions"][0]["buildVersion"] == b,
             "public version",
         )
-        with urllib.request.urlopen(url, timeout=30) as f:
-            require(f.read(len(data) + 1) == data, "public IPA mismatch")
+        require(download(url) == data, "public IPA mismatch")
         print("Verified", url, hashlib.sha256(data).hexdigest())
         break
     except Exception:
