@@ -1,0 +1,217 @@
+import SwiftUI
+import AVFoundation
+import Photos
+import UIKit
+
+struct Lens: Identifiable {
+    let device: AVCaptureDevice
+    var id: String { device.uniqueID }
+    var name: String {
+        if device.position == .front { return "Фронт" }
+        switch device.deviceType {
+        case .builtInUltraWideCamera: return "Сверхшир."
+        case .builtInTelephotoCamera: return "Теле"
+        default: return "Основной"
+        }
+    }
+}
+
+final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+    let session = AVCaptureSession()
+    private let queue = DispatchQueue(label: "camera.capture")
+    private let photo = AVCapturePhotoOutput()
+    private var current: AVCaptureDeviceInput?
+    private var active = false
+    private var wantsProcessing = false
+    private var originalData: Data?
+    private var rotation: AVCaptureVideoOrientation = .portrait
+    @Published var lenses: [Lens] = []
+    @Published var selected = ""
+    @Published var zoom = 1.0
+    @Published var limit = 1.0
+    @Published var ready = false
+    @Published var busy = false
+    @Published var enabled = true
+    @Published var original: UIImage?
+    @Published var processed: UIImage?
+    @Published var showingResult = false
+    @Published var error: String?
+    @Published var status = ""
+    @Published var saved = ""
+    @Published var denied = false
+
+    func start() {
+        active = true
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+            DispatchQueue.main.async {
+                guard self.active else { return }
+                self.denied = !granted
+                guard granted else { self.error = "Разрешите доступ к камере в настройках."; return }
+                let discovery = AVCaptureDevice.DiscoverySession(
+                    deviceTypes: [.builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTelephotoCamera],
+                    mediaType: .video, position: .unspecified)
+                self.lenses = discovery.devices.map { Lens(device: $0) }
+                guard let lens = self.lenses.first(where: { $0.id == self.selected }) ??
+                    self.lenses.first(where: { $0.device.position == .back && $0.device.deviceType == .builtInWideAngleCamera }) ?? self.lenses.first
+                else { self.error = "Нет доступных камер"; return }
+                self.choose(lens)
+            }
+        }
+    }
+    func stop() {
+        active = false
+        ready = false
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        queue.async { self.session.stopRunning() }
+    }
+    func choose(_ lens: Lens) {
+        ready = false
+        error = nil
+        queue.async {
+            do {
+                let input = try AVCaptureDeviceInput(device: lens.device)
+                let old = self.current
+                self.session.beginConfiguration()
+                self.session.sessionPreset = .photo
+                if let old = old { self.session.removeInput(old) }
+                guard self.session.canAddInput(input) else {
+                    if let old = old, self.session.canAddInput(old) { self.session.addInput(old) }
+                    self.session.commitConfiguration()
+                    throw LocalError("Не удалось переключить объектив")
+                }
+                self.session.addInput(input)
+                self.current = input
+                if self.session.outputs.isEmpty {
+                    guard self.session.canAddOutput(self.photo) else {
+                        self.session.commitConfiguration()
+                        throw LocalError("Съёмка недоступна")
+                    }
+                    self.session.addOutput(self.photo)
+                }
+                self.session.commitConfiguration()
+                if !self.session.isRunning { self.session.startRunning() }
+                guard self.session.isRunning else { throw LocalError("Камера занята") }
+                let maximum = min(12.0, Double(lens.device.maxAvailableVideoZoomFactor))
+                try lens.device.lockForConfiguration()
+                lens.device.videoZoomFactor = 1
+                lens.device.unlockForConfiguration()
+                DispatchQueue.main.async {
+                    self.selected = lens.id
+                    self.zoom = 1
+                    self.limit = maximum
+                    self.ready = self.active
+                }
+            } catch { self.fail(error) }
+        }
+    }
+    func setZoom(_ amount: Double) {
+        zoom = min(limit, max(1, amount))
+        let factor = zoom
+        queue.async {
+            guard let d = self.current?.device else { return }
+            do {
+                try d.lockForConfiguration()
+                defer { d.unlockForConfiguration() }
+                d.videoZoomFactor = min(d.maxAvailableVideoZoomFactor, max(d.minAvailableVideoZoomFactor, CGFloat(factor)))
+            } catch { DispatchQueue.main.async { self.error = error.localizedDescription } }
+        }
+    }
+    func capture() {
+        guard ready, !busy else { return }
+        busy = true
+        saved = ""
+        status = ""
+        error = nil
+        showingResult = false
+        let process = enabled
+        switch UIDevice.current.orientation {
+        case .landscapeLeft: rotation = .landscapeRight
+        case .landscapeRight: rotation = .landscapeLeft
+        case .portraitUpsideDown: rotation = .portraitUpsideDown
+        case .portrait: rotation = .portrait
+        default: break
+        }
+        let orientation = rotation
+        queue.async {
+            guard self.session.isRunning, let connection = self.photo.connection(with: .video), connection.isActive
+            else { self.fail(LocalError("Камера прервана. Повторите съёмку.")); return }
+            self.wantsProcessing = process
+            if connection.isVideoOrientationSupported { connection.videoOrientation = orientation }
+            let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            self.photo.capturePhoto(with: settings, delegate: self)
+        }
+    }
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto image: AVCapturePhoto, error: Error?) {
+        guard error == nil, let data = image.fileDataRepresentation(), let ui = UIImage(data: data)
+        else { fail(error ?? LocalError("Не удалось получить фотографию")); return }
+        queue.async {
+            let process = self.wantsProcessing
+            DispatchQueue.main.async {
+                self.originalData = data
+                self.original = ui
+                self.status = process ? "Обработка на iPhone…" : "Обработка выключена"
+                if !process { self.busy = false }
+            }
+            guard process else { return }
+            let start = CACurrentMediaTime()
+            do {
+                let result = try Processor.shared.run(ui)
+                let elapsed = CACurrentMediaTime() - start
+                DispatchQueue.main.async {
+                    self.processed = result.0
+                    self.showingResult = true
+                    self.status = String(format: "Всего %.2f с · %@", elapsed, result.1)
+                    self.busy = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.status = String(format: "Сбой через %.2f с", CACurrentMediaTime() - start)
+                    self.error = error.localizedDescription
+                    self.busy = false
+                }
+            }
+        }
+    }
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        if let error = error { fail(error) }
+    }
+    func fail(_ issue: Error) {
+        DispatchQueue.main.async { self.busy = false; self.error = issue.localizedDescription }
+    }
+    func close() {
+        guard !busy else { return }
+        original = nil
+        originalData = nil
+        processed = nil
+        showingResult = false
+        error = nil
+        status = ""
+        saved = ""
+    }
+    func save() {
+        guard !busy, let source = originalData else { return }
+        busy = true
+        saved = ""
+        let result = showingResult ? processed : nil
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { auth in
+            guard auth == .authorized || auth == .limited else {
+                self.fail(LocalError("Разрешите добавление снимков в «Фото»")); return
+            }
+            let data: Data
+            if let result = result {
+                guard let jpeg = result.jpegData(compressionQuality: 0.98) else { self.fail(LocalError("Ошибка JPEG")); return }
+                data = jpeg
+            } else { data = source }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+            }) { ok, err in
+                DispatchQueue.main.async {
+                    self.busy = false
+                    if ok { self.saved = result == nil ? "Оригинал сохранён" : "Результат сохранён" }
+                    else { self.error = err?.localizedDescription ?? "Не удалось сохранить" }
+                }
+            }
+        }
+    }
+}

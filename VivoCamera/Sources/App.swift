@@ -1,0 +1,111 @@
+import AVFoundation
+import SwiftUI
+
+@main
+struct VivoCameraApp: App {
+    var body: some Scene { WindowGroup { CameraScreen().preferredColorScheme(.dark) } }
+}
+
+final class Preview: UIView {
+    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+    var video: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+}
+struct Viewfinder: UIViewRepresentable {
+    let session: AVCaptureSession
+    func makeUIView(context: Context) -> Preview {
+        let v = Preview()
+        v.video.videoGravity = .resizeAspectFill
+        v.video.session = session
+        return v
+    }
+    func updateUIView(_ uiView: Preview, context: Context) {}
+}
+
+struct CameraScreen: View {
+    @StateObject private var cam = Camera()
+    @Environment(\.scenePhase) private var phase
+    @State private var scale: CGFloat = 1
+    @State private var baseScale: CGFloat = 1
+    private let accent = Color(red: 0.95, green: 0.83, blue: 0.37)
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            Viewfinder(session: cam.session).ignoresSafeArea().opacity(cam.original == nil ? 1 : 0)
+            if let original = cam.original {
+                VStack(spacing: 12) {
+                    HStack {
+                        Button { cam.close(); scale = 1; baseScale = 1 } label: { Label("Камера", systemImage: "chevron.left") }
+                        Spacer()
+                        Button { cam.save() } label: { Label("Сохранить", systemImage: "square.and.arrow.down") }
+                    }.disabled(cam.busy)
+                    GeometryReader { geo in
+                        Image(uiImage: cam.showingResult ? (cam.processed ?? original) : original)
+                            .resizable().scaledToFit().scaleEffect(scale)
+                            .frame(width: geo.size.width,height: geo.size.height).clipped()
+                            .gesture(MagnificationGesture().onChanged { scale = min(8,max(1,baseScale * $0)) }.onEnded { _ in baseScale = scale })
+                            .onTapGesture(count: 2) { scale = scale > 1 ? 1 : 3; baseScale = scale }
+                    }
+                    if cam.processed != nil {
+                        Picker("Сравнение", selection: $cam.showingResult) {
+                            Text("Оригинал").tag(false)
+                            Text("Vivo CNR").tag(true)
+                        }.pickerStyle(.segmented).disabled(cam.busy)
+                    }
+                    if cam.busy { ProgressView() }
+                    Text(cam.status).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
+                    if !cam.saved.isEmpty { Text(cam.saved).font(.footnote).foregroundStyle(accent) }
+                    issue
+                }.padding(.horizontal)
+            } else {
+                LinearGradient(colors: [.black.opacity(0.7),.clear,.clear,.black.opacity(0.85)],startPoint:.top,endPoint:.bottom).ignoresSafeArea()
+                VStack {
+                    Toggle(isOn: $cam.enabled) {
+                        VStack(alignment: .leading) {
+                            Text("Vivo CNR").font(.headline)
+                            Text("Диагностика GAN ViT · слой 23").font(.caption)
+                        }
+                    }.tint(accent).disabled(cam.busy)
+                    Spacer()
+                    issue
+                    if cam.denied {
+                        Button("Настройки") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
+                    } else if cam.error != nil && !cam.busy {
+                        Button("Повторить") { cam.start() }
+                    }
+                    Spacer()
+                    HStack(spacing: 6) {
+                        ForEach(cam.lenses) { lens in
+                            Button(lens.name) { cam.choose(lens) }
+                                .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.65)
+                                .padding(.horizontal,10).padding(.vertical,10)
+                                .foregroundColor(cam.selected == lens.id ? .black : .white)
+                                .background(cam.selected == lens.id ? accent : Color.black.opacity(0.55), in: Capsule())
+                        }
+                    }.disabled(!cam.ready || cam.busy)
+                    HStack {
+                        Slider(value: Binding(get: { cam.zoom },set: { cam.setZoom($0) }), in: 1...max(1.01,cam.limit))
+                        Text(String(format: "%.1f×",cam.zoom)).monospacedDigit().frame(width: 60)
+                    }.disabled(!cam.ready || cam.busy || cam.limit <= 1).padding(.vertical,10)
+                    Button { cam.capture() } label: {
+                        ZStack {
+                            Circle().strokeBorder(.white,lineWidth: 3)
+                            if cam.busy { ProgressView() }
+                            else { Circle().fill(.white).padding(7) }
+                        }.frame(width: 78,height: 78)
+                    }.disabled(!cam.ready || cam.busy).opacity(cam.ready ? 1 : 0.5).accessibilityLabel("Снять фото")
+                }.padding()
+            }
+        }.tint(accent).statusBarHidden()
+        .onAppear { cam.start() }
+        .onChange(of: phase) { p in
+            if p == .active { cam.start() }
+            else if p == .background { cam.stop() }
+        }
+    }
+    @ViewBuilder private var issue: some View {
+        if let message = cam.error {
+            Text(message).font(.footnote).multilineTextAlignment(.center)
+                .padding(10).background(.black.opacity(0.8),in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+}

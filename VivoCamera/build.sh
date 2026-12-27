@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+dd=$(mktemp -d)
+trap 'rm -rf "$dd"' EXIT
+xcodebuild -project VivoCamera.xcodeproj -scheme VivoCamera -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$dd" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
+mkdir -p "$dd/Payload"
+app="$dd/Payload/VivoCamera.app"
+ditto "$dd/Build/Products/Release-iphoneos/VivoCamera.app" "$app"
+test -x "$app/VivoCamera"
+plutil -lint "$app/Info.plist"
+lipo -verify_arch arm64 "$app/VivoCamera"
+for model in Models/*.mlpackage; do test -d "$app/$(basename "$model" .mlpackage).mlmodelc"; done
+test ! -e "$app/embedded.mobileprovision"
+test ! -e "$app/_CodeSignature"
+mkdir -p dist
+ditto -c -k --norsrc --keepParent "$dd/Payload" dist/VivoCamera.ipa
+cd dist
+unzip -tq VivoCamera.ipa
+shasum -a 256 VivoCamera.ipa > SHA256.txt
