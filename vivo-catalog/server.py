@@ -119,6 +119,8 @@ def publish():
             "version conflict",
         )
         if not current:
+            require((ROOT / "icons" / (BID + ".png")).is_file(), "missing Vivo Camera icon")
+            app.update(icon=True, description=util.DESCRIPTION)
             history.insert(
                 0,
                 dict(

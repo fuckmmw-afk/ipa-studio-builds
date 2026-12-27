@@ -42,6 +42,9 @@ for attempt in range(6):
             app["size"] == len(data) and app["versions"][0]["buildVersion"] == b,
             "public version",
         )
+        require(app["version"] == app["versions"][0]["version"] == v, "public version mismatch")
+        icon = BASE + "icons/" + BUNDLE + ".png"
+        require(app["iconURL"] == icon and download(icon).startswith(b"\x89PNG"), "public icon")
         require(download(url) == data, "public IPA mismatch")
         print("Verified", url, hashlib.sha256(data).hexdigest())
         break

@@ -175,6 +175,8 @@ def install(root, data):
                 ),
             )
             app.update(
+                iconURL=BASE + "icons/" + BUNDLE + ".png",
+                localizedDescription=DESCRIPTION,
                 version=version,
                 versionDate=date,
                 versionDescription=DESCRIPTION,
