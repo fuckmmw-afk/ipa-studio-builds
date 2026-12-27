@@ -28,34 +28,47 @@ final class Processor {
         else { throw LocalError("Неожиданный формат " + out) }
         return y
     }
-    // A diagnostic only. This score never changes the rendered photograph.
-    private func probe(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int) throws -> String {
-        let net = try load("gan_vit_L23_dot")
-        let x = try MLMultiArray(shape: [64,27], dataType: .float32)
-        for i in 0..<64 {
-            for j in 0..<27 {
-                let row = h/2 - 5 + i/8 + j/9
-                let col = w/2 - 5 + i%8 + (j/3)%3
-                x[i*27+j] = NSNumber(value: Int(raw[(row*w+col)*4+j%3]) - 128)
+    // Diagnostic view of the pre-requantization L23 response, on a separate crop.
+    private func probe(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation) throws -> (String,UIImage) {
+        let net = try load("ViTStem")
+        let x = try MLMultiArray(shape: [1,3,288,288], dataType: .float32)
+        let s = x.strides.map { $0.intValue }
+        let px = x.dataPointer.assumingMemoryBound(to: Float.self)
+        for j in 0..<288 {
+            for i in 0..<288 {
+                let p = ((h/2-144+j)*w+w/2-144+i)*4
+                for c in 0..<3 {
+                    px[c*s[1]+j*s[2]+i*s[3]] = Float(Int(raw[p+c])*257-32768) / 32768
+                }
             }
         }
         let start = CACurrentMediaTime()
-        let y = try predict(net,x,"patches","dots",[64,32])
+        let y = try predict(net,x,"rgb","response",[1,32,288,288])
         let ms = (CACurrentMediaTime() - start) * 1000
         let strides = y.strides.map { $0.intValue }
         let ptr = y.dataPointer.assumingMemoryBound(to: Float.self)
-        var peak: Float = 0
-        for i in 0..<64 {
-            for j in 0..<32 {
-                let value = ptr[i*strides[0]+j*strides[1]]
-                guard value.isFinite else { throw LocalError("ViT L23 вернул NaN или Inf") }
-                peak = max(peak, abs(value))
+        defer { withExtendedLifetime(y) {} }
+        var magnitude = [Float](repeating: 0, count: 288*288)
+        for c in 0..<32 {
+            for j in 0..<288 {
+                for i in 0..<288 {
+                    let v = ptr[c*strides[1]+j*strides[2]+i*strides[3]]
+                    guard v.isFinite else { throw LocalError("ViT L23 вернул NaN или Inf") }
+                    magnitude[j*288+i] += abs(v)
+                }
             }
         }
-        return String(format: "ViT L23 %.2f мс · пик %.0f", ms, peak)
+        let maxValue = max(0.0001,magnitude.max() ?? 0)
+        guard let map = CGContext(data: nil, width: 288, height: 288, bitsPerComponent: 8,
+                                  bytesPerRow: 288, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+              let dest = map.data?.assumingMemoryBound(to: UInt8.self)
+        else { throw LocalError("Ошибка карты отклика") }
+        for i in magnitude.indices { dest[i] = UInt8(clamping: Int((magnitude[i]/maxValue*255).rounded())) }
+        guard let image = map.makeImage() else { throw LocalError("Карта недоступна") }
+        return (String(format: "ViT L23 %.2f мс", ms), UIImage(cgImage: image, scale: 1, orientation: orientation))
     }
 
-    func run(_ photo: UIImage) throws -> (UIImage,String) {
+    func run(_ photo: UIImage) throws -> (UIImage,String,UIImage?) {
         guard let image = photo.cgImage, image.width >= 640, image.height >= 480 else {
             throw LocalError("Для CNR нужен кадр от 640 × 480")
         }
@@ -67,7 +80,8 @@ final class Processor {
         else { throw LocalError("Недостаточно памяти для кадра") }
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         let diagnostic: String
-        do { diagnostic = try probe(pixels,w,h) }
+        var feature: UIImage?
+        do { (diagnostic,feature) = try probe(pixels,w,h,photo.imageOrientation) }
         catch { diagnostic = "Ошибка ViT L23 · " + error.localizedDescription }
         let net = try load("VivoCNR")
         let x = try MLMultiArray(shape: [1,3,480,640], dataType: .float32)
@@ -115,6 +129,6 @@ final class Processor {
         }
         guard let cg = dest.makeImage() else { throw LocalError("Ошибка сборки кадра") }
         let result = UIImage(cgImage: cg, scale: photo.scale, orientation: photo.imageOrientation)
-        return (result, String(format: "CNR %.2f с\n%@", inference, diagnostic))
+        return (result, String(format: "CNR %.2f с\n%@", inference, diagnostic),feature)
     }
 }

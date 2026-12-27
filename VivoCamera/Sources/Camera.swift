@@ -34,15 +34,16 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     @Published var enabled = true
     @Published var original: UIImage?
     @Published var processed: UIImage?
-    @Published var showingResult = false
+    @Published var feature: UIImage?
+    @Published var viewIndex = 0
     @Published var error: String?
     @Published var status = ""
     @Published var saved = ""
     @Published var denied = false
 
     func start() {
+        if !active { UIDevice.current.beginGeneratingDeviceOrientationNotifications() }
         active = true
-        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         AVCaptureDevice.requestAccess(for: .video) { granted in
             DispatchQueue.main.async {
                 guard self.active else { return }
@@ -123,7 +124,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         saved = ""
         status = ""
         error = nil
-        showingResult = false
+        viewIndex = 0
         let process = enabled
         switch UIDevice.current.orientation {
         case .landscapeLeft: rotation = .landscapeRight
@@ -160,7 +161,8 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
                 let elapsed = CACurrentMediaTime() - start
                 DispatchQueue.main.async {
                     self.processed = result.0
-                    self.showingResult = true
+                    self.feature = result.2
+                    self.viewIndex = 1
                     self.status = String(format: "Всего %.2f с · %@", elapsed, result.1)
                     self.busy = false
                 }
@@ -184,7 +186,8 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         original = nil
         originalData = nil
         processed = nil
-        showingResult = false
+        feature = nil
+        viewIndex = 0
         error = nil
         status = ""
         saved = ""
@@ -193,7 +196,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         guard !busy, let source = originalData else { return }
         busy = true
         saved = ""
-        let result = showingResult ? processed : nil
+        let result = viewIndex == 2 ? feature : (viewIndex == 1 ? processed : nil)
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { auth in
             guard auth == .authorized || auth == .limited else {
                 self.fail(LocalError("Разрешите добавление снимков в «Фото»")); return
@@ -208,7 +211,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
             }) { ok, err in
                 DispatchQueue.main.async {
                     self.busy = false
-                    if ok { self.saved = result == nil ? "Оригинал сохранён" : "Результат сохранён" }
+                    if ok { self.saved = result == nil ? "Оригинал сохранён" : "Изображение сохранено" }
                     else { self.error = err?.localizedDescription ?? "Не удалось сохранить" }
                 }
             }

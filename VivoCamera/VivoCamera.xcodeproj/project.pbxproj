@@ -8,7 +8,7 @@
 000000000000000000000016 = {isa = PBXBuildFile; fileRef = 00000000000000000000000C; };
 00000000000000000000000D = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = Models/VivoCNR.mlpackage; sourceTree = "<group>"; };
 000000000000000000000017 = {isa = PBXBuildFile; fileRef = 00000000000000000000000D; };
-00000000000000000000000E = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = Models/gan_vit_L23_dot.mlpackage; sourceTree = "<group>"; };
+00000000000000000000000E = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = Models/ViTStem.mlpackage; sourceTree = "<group>"; };
 000000000000000000000018 = {isa = PBXBuildFile; fileRef = 00000000000000000000000E; };
 000000000000000000000001 = {isa = PBXProject; buildConfigurationList = 00000000000000000000001E; compatibilityVersion = "Xcode 14.0"; developmentRegion = ru; knownRegions = (ru,Base,); mainGroup = 000000000000000000000002; productRefGroup = 000000000000000000000003; targets = (000000000000000000000004,); };
 000000000000000000000002 = {isa = PBXGroup; children = (00000000000000000000000A,00000000000000000000000B,00000000000000000000000C,00000000000000000000000D,00000000000000000000000E,000000000000000000000003,); sourceTree = "<group>"; };
