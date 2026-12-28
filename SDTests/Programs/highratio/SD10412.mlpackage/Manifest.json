@@ -1,18 +1,18 @@
 {
     "fileFormatVersion": "1.0.0",
     "itemInfoEntries": {
-        "9e99853c-443e-456e-827f-a0dcc5d25da2": {
+        "0cfa68c1-b8b5-441d-9701-1418b7780387": {
             "author": "com.apple.CoreML",
             "description": "CoreML Model Weights",
             "name": "weights",
             "path": "com.apple.CoreML/weights"
         },
-        "fb1cea12-e83d-4d44-93b5-e738de14f326": {
+        "5b05676d-f17a-4cbb-af40-bce8a8cab0fe": {
             "author": "com.apple.CoreML",
             "description": "CoreML Model Specification",
             "name": "model.mlmodel",
             "path": "com.apple.CoreML/model.mlmodel"
         }
     },
-    "rootModelIdentifier": "fb1cea12-e83d-4d44-93b5-e738de14f326"
+    "rootModelIdentifier": "5b05676d-f17a-4cbb-af40-bce8a8cab0fe"
 }
