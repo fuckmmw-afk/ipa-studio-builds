@@ -15,9 +15,10 @@ enum SDFrame {
     }
 
     static func run(_ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>,
-                    inputWidth w: Int, inputHeight h: Int, profile: SDProfile,
+                    inputWidth w: Int, inputHeight h: Int, profile: SDProfile, single: Bool = false,
                     infer: ([UInt16]) throws -> [UInt16]) throws -> Int {
         guard w >= 2, h >= 2 else { throw GANFrame.Failure.dimensions }
+        let width = single ? tw : Self.width, height = single ? th : Self.height
         var rgb = [Float](repeating:0,count:width*height*3)
         let inputX = (0..<width).map { Position($0,w,width) }
         let inputY = (0..<height).map { Position($0,h,height) }

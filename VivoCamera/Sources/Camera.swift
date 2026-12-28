@@ -22,6 +22,8 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     private let photo = AVCapturePhotoOutput()
     private var current: AVCaptureDeviceInput?
     private var active = false
+    @Published var fast = true
+    private var captureFast = true
     private var captureMode = VivoMode.vit
     @Published var mode = VivoMode.vit
     @Published var automatic = false
@@ -163,10 +165,10 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         let z = equivalent
         let route = automatic ? z.flatMap(VivoMode.route) : mode
         let choice = route ?? mode
+        let quick = fast
         resultMode = choice
         let process = enabled && route != nil
         skipped = enabled && route == nil
-        journal.log("route","auto=\(automatic) equivalent=\(z ?? 0) model=\(process ? choice.rawValue : "skip")")
         switch UIDevice.current.orientation {
         case .landscapeLeft: rotation = .landscapeRight
         case .landscapeRight: rotation = .landscapeLeft
@@ -176,11 +178,13 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         }
         let orientation = rotation
         journal.log("capture.begin","process=\(process) zoom=\(zoom) rotation=\(orientation.rawValue) thermal=\(ProcessInfo.processInfo.thermalState.rawValue)")
+        journal.log("route","fast=\(quick) auto=\(automatic) equivalent=\(z ?? 0) model=\(process ? choice.rawValue : "skip")")
         queue.async {
             guard self.session.isRunning, let connection = self.photo.connection(with: .video), connection.isActive
             else { self.fail(LocalError("Камера прервана. Повторите съёмку.")); return }
             self.wantsProcessing = process
             self.captureMode = choice
+            self.captureFast = quick
             if connection.isVideoOrientationSupported { connection.videoOrientation = orientation }
             let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
             journal.log("shutter","id=\(settings.uniqueID) lens=\(self.current?.device.deviceType.rawValue ?? "?")")
@@ -204,7 +208,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
             guard process else { return }
             let start = CACurrentMediaTime()
             do {
-                let result = try Processor.shared.run(ui,mode:self.captureMode) { message in
+                let result = try Processor.shared.run(ui,mode:self.captureMode,fast:self.captureFast) { message in
                     DispatchQueue.main.async { self.status = message }
                 }
                 let elapsed = CACurrentMediaTime() - start

@@ -67,7 +67,7 @@ struct CameraScreen: View {
                         }.pickerStyle(.segmented).disabled(cam.busy)
                         .onChange(of: cam.viewIndex) { _ in cam.saved = "" }
                     }
-                    if cam.viewIndex == 2 { Text(cam.resultMode.rawValue + " · полный кадр").font(.caption) }
+                    if cam.viewIndex == 2 { Text(cam.resultMode.rawValue + (cam.fast ? " · быстро" : " · полный кадр")).font(.caption) }
                     if cam.viewIndex == 3 { Text("Центр оригинала · 288 × 288").font(.caption) }
                     if cam.busy { ProgressView() }
                     Text(cam.status).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
@@ -79,7 +79,10 @@ struct CameraScreen: View {
                 VStack {
                     HStack { Spacer(); logs }
                     if cam.enabled {
-                        Toggle("Авто по зуму",isOn:$cam.automatic).disabled(cam.busy)
+                        HStack {
+                            Toggle("Быстро",isOn:$cam.fast)
+                            Toggle("Авто по зуму",isOn:$cam.automatic)
+                        }.font(.subheadline).disabled(cam.busy)
                         if cam.automatic {
                             Text(cam.autoLabel).font(.caption.monospacedDigit())
                         } else {
@@ -93,7 +96,7 @@ struct CameraScreen: View {
                     Toggle(isOn: $cam.enabled) {
                         VStack(alignment: .leading) {
                             Text("Vivo Nice Magic").font(.headline)
-                            Text("Обработка всего снимка · сравнение с CNR").font(.caption)
+                            Text(cam.fast ? "GAN до 1024 px · SD 640 × 480" : "Полный кадр · сравнение с CNR").font(.caption)
                         }
                     }.tint(accent).disabled(cam.busy)
                     Spacer()

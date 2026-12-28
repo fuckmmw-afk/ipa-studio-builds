@@ -31,7 +31,7 @@ final class Processor {
         else { throw LocalError("Неожиданный формат " + out) }
         return y
     }
-    private func restore(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation, mode: VivoMode, progress: (String) -> Void) throws -> (String,UIImage) {
+    private func restore(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation, mode: VivoMode, fast: Bool, progress: (String) -> Void) throws -> (String,UIImage) {
         let title = mode.rawValue
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let dest = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
@@ -44,14 +44,15 @@ final class Processor {
             let folder = resources.appendingPathComponent("SD").appendingPathComponent(profile.rawValue)
             let pipeline = try SDPipeline(profile:profile,directory:folder)
             let start = CACurrentMediaTime()
+            let blocks = fast ? 1 : 4
             var completed = 0
             var tile = 0
-            let changed = try SDFrame.run(raw,dst,inputWidth:w,inputHeight:h,profile:profile) { codes in
+            let changed = try SDFrame.run(raw,dst,inputWidth:w,inputHeight:h,profile:profile,single:fast) { codes in
                 tile += 1
                 var previous = CACurrentMediaTime()
                 return try pipeline.run(codes) { stage, values in
                     completed += 1
-                    progress("\(title) · блок \(tile)/4 · \(completed * 100 / 164)%")
+                    progress("\(title) · блок \(tile)/\(blocks) · \(completed * 100 / (41*blocks))%")
                     let now = CACurrentMediaTime()
                     journal.log("sd.stage","\(profile) tile=\(tile) stage=\(stage) count=\(values.count) seconds=\(now-previous)")
                     previous = now
@@ -65,23 +66,46 @@ final class Processor {
             }
         }
         guard let cg = dest.makeImage() else { throw LocalError("Не удалось собрать результат обработки") }
-        let info = String(format:"\(title) %.2f с · %d блоков · %.4f%% RGB",stats.seconds,stats.blocks,Double(stats.changed)*100/Double(w*h*3))
+        var total = 0, visible = 0
+        for i in stride(from:0,to:w*h*4,by:4) {
+            for c in 0..<3 {
+                let delta = abs(Int(raw[i+c])-Int(dst[i+c]))
+                total += delta
+                if delta >= 4 { visible += 1 }
+            }
+        }
+        let count = Double(w*h*3)
+        let info = String(format:"%@ %d×%d · %.2f с · %d бл.\nСредняя ΔRGB %.2f/255 · Δ≥4 у %.1f%%",title,w,h,stats.seconds,stats.blocks,Double(total)/count,Double(visible)*100/count)
+        journal.log("model.result",info)
         return (info, UIImage(cgImage:cg,scale:1,orientation:orientation))
     }
 
-    func run(_ photo: UIImage, mode: VivoMode, progress: (String) -> Void) throws -> (UIImage?,String,UIImage) {
+    func run(_ photo: UIImage, mode: VivoMode, fast: Bool, progress: (String) -> Void) throws -> (UIImage?,String,UIImage) {
         guard let image = photo.cgImage, image.width >= 640, image.height >= 480 else {
             throw LocalError("Для CNR нужен кадр от 640 × 480")
         }
-        let w = image.width, h = image.height
+        let w: Int, h: Int
+        if fast && mode.profile != nil {
+            w = image.width >= image.height ? 640 : 480
+            h = image.width >= image.height ? 480 : 640
+        } else if fast {
+            let ratio = min(1.0,1024.0/Double(max(image.width,image.height)))
+            w = max(544,Int((Double(image.width)*ratio).rounded()))
+            h = max(544,Int((Double(image.height)*ratio).rounded()))
+        } else {
+            w = image.width
+            h = image.height
+        }
         journal.log("processing.begin","width=\(w) height=\(h) sRGB")
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
                                   space: space, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue),
               let pixels = ctx.data?.assumingMemoryBound(to: UInt8.self)
         else { throw LocalError("Недостаточно памяти для кадра") }
+        ctx.interpolationQuality = .high
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        let (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,mode:mode,progress:progress)
+        let (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,mode:mode,fast:fast,progress:progress)
+        if fast { return (nil,diagnostic,feature) }
         do {
             progress("Vivo CNR…")
             let net = try load("VivoCNR")
