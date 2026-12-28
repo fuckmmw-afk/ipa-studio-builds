@@ -53,6 +53,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     @Published var denied = false
 
     func start() {
+        guard original == nil, !active || error != nil || denied else { return }
         journal.log("session.start")
         if !active { UIDevice.current.beginGeneratingDeviceOrientationNotifications() }
         active = true
@@ -174,13 +175,17 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
             DispatchQueue.main.async {
                 self.originalData = data
                 self.original = ui
+                self.ready = false
                 self.status = process ? "Обработка на iPhone…" : "Обработка выключена"
                 if !process { self.busy = false }
             }
+            if self.session.isRunning { self.session.stopRunning() }
             guard process else { return }
             let start = CACurrentMediaTime()
             do {
-                let result = try Processor.shared.run(ui,mode:self.captureMode)
+                let result = try Processor.shared.run(ui,mode:self.captureMode) { message in
+                    DispatchQueue.main.async { self.status = message }
+                }
                 let elapsed = CACurrentMediaTime() - start
                 journal.log("processing.complete","seconds=\(elapsed) \(result.1)")
                 DispatchQueue.main.async {
@@ -215,6 +220,16 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     func close() {
         journal.log("review.close")
         guard !busy else { return }
+        if active {
+            queue.async {
+                if !self.session.isRunning { self.session.startRunning() }
+                let running = self.session.isRunning
+                DispatchQueue.main.async {
+                    self.ready = self.active && running
+                    if !running { self.error = "Камера занята" }
+                }
+            }
+        }
         original = nil
         originalData = nil
         processed = nil
@@ -222,6 +237,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         centerCrop = nil
         viewIndex = 0
         error = nil
+        if !active { start() }
         status = ""
         saved = ""
     }

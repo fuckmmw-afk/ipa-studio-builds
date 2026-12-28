@@ -47,14 +47,14 @@ enum GANFrame {
         }
     }
     static func run(_ model: MLModel, _ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>,
-                    width: Int, height: Int, vit: Bool = false) throws -> (seconds: Double, blocks: Int, changed: Int) {
+                    width: Int, height: Int, vit: Bool = false, progress: (Int,Int) -> Void = { _,_ in }) throws -> (seconds: Double, blocks: Int, changed: Int) {
         let tile = vit ? 288 : 544
         let rows = try axis(height,tile:tile), columns = try axis(width,tile:tile)
         let input = try MLMultiArray(shape:[1,3,NSNumber(value:tile),NSNumber(value:tile)],dataType:.float32)
         let x = input.dataPointer.assumingMemoryBound(to:Float.self)
         let a = input.strides.map { $0.intValue }
         let features = try MLDictionaryFeatureProvider(dictionary:["rgb":MLFeatureValue(multiArray:input)])
-        var seconds = 0.0, changed = 0
+        var seconds = 0.0, changed = 0, completed = 0
         var pending = [Edge]()
         var carry = [Float]()
         for row in rows {
@@ -64,6 +64,8 @@ enum GANFrame {
             var current = pending
             pending.removeAll(keepingCapacity:true)
             for col in columns {
+                completed += 1
+                progress(completed,rows.count*columns.count)
                 try autoreleasepool {
                     for j in 0..<tile {
                         let base = ((row.start+j)*width+col.start)*4

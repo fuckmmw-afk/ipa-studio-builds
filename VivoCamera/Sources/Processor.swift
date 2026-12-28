@@ -45,7 +45,7 @@ final class Processor {
         else { throw LocalError("Неожиданный формат " + out) }
         return y
     }
-    private func restore(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation, mode: VivoMode) throws -> (String,UIImage) {
+    private func restore(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation, mode: VivoMode, progress: (String) -> Void) throws -> (String,UIImage) {
         let title = mode.rawValue
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let dest = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
@@ -58,11 +58,14 @@ final class Processor {
             let folder = resources.appendingPathComponent("SD").appendingPathComponent(profile.rawValue)
             let pipeline = try SDPipeline(profile:profile,directory:folder)
             let start = CACurrentMediaTime()
+            var completed = 0
             var tile = 0
             let changed = try SDFrame.run(raw,dst,inputWidth:w,inputHeight:h,profile:profile) { codes in
                 tile += 1
                 var previous = CACurrentMediaTime()
                 return try pipeline.run(codes) { stage, values in
+                    completed += 1
+                    progress("\(title) · блок \(tile)/4 · \(completed * 100 / 164)%")
                     let now = CACurrentMediaTime()
                     journal.log("sd.stage","\(profile) tile=\(tile) stage=\(stage) count=\(values.count) seconds=\(now-previous)")
                     previous = now
@@ -71,14 +74,16 @@ final class Processor {
             stats = (CACurrentMediaTime()-start,tile,changed)
         } else {
             let model = try load(mode == .vit ? "VivoViT" : "VivoGAN")
-            stats = try GANFrame.run(model,raw,dst,width:w,height:h,vit:mode == .vit)
+            stats = try GANFrame.run(model,raw,dst,width:w,height:h,vit:mode == .vit) { done,total in
+                progress("\(title) · блок \(done)/\(total)")
+            }
         }
         guard let cg = dest.makeImage() else { throw LocalError("Не удалось собрать результат обработки") }
         let info = String(format:"\(title) %.2f с · %d блоков · %.4f%% RGB",stats.seconds,stats.blocks,Double(stats.changed)*100/Double(w*h*3))
         return (info, UIImage(cgImage:cg,scale:1,orientation:orientation))
     }
 
-    func run(_ photo: UIImage, mode: VivoMode) throws -> (UIImage,String,UIImage?) {
+    func run(_ photo: UIImage, mode: VivoMode, progress: (String) -> Void) throws -> (UIImage,String,UIImage?) {
         guard let image = photo.cgImage, image.width >= 640, image.height >= 480 else {
             throw LocalError("Для CNR нужен кадр от 640 × 480")
         }
@@ -92,8 +97,9 @@ final class Processor {
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         let diagnostic: String
         var feature: UIImage?
-        do { (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,mode:mode) }
+        do { (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,mode:mode,progress:progress) }
         catch { journal.error(mode.rawValue,error); diagnostic = "Ошибка " + mode.rawValue + " · " + error.localizedDescription }
+        progress("Vivo CNR…")
         let net = try load("VivoCNR")
         let x = try MLMultiArray(shape: [1,3,480,640], dataType: .float32)
         let src = x.dataPointer.assumingMemoryBound(to: Float.self)
@@ -145,6 +151,6 @@ final class Processor {
         }
         guard let cg = dest.makeImage() else { throw LocalError("Ошибка сборки кадра") }
         let result = UIImage(cgImage: cg, scale: photo.scale, orientation: photo.imageOrientation)
-        return (result, String(format: "CNR %.2f с\n%@\nСреднее изменение RGB %.2f из 255", inference, diagnostic, Double(absoluteChange)/Double(w*h*3)),feature)
+        return (result, String(format: "CNR %.2f с\n%@\nИзменение CNR в RGB %.2f из 255", inference, diagnostic, Double(absoluteChange)/Double(w*h*3)),feature)
     }
 }
