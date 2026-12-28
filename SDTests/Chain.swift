@@ -5,6 +5,7 @@ import Foundation
 struct Chain {
     static func main() throws {
         setbuf(stdout,nil)
+        var failures = [String]()
         for profile in SDProfile.allCases {
             let folder = URL(fileURLWithPath:"Programs/\(profile.rawValue)", isDirectory:true)
             precondition(FileManager.default.fileExists(atPath:folder.path))
@@ -31,7 +32,8 @@ struct Chain {
             let scale: Double = profile == .base ? 2.253347156511154e-05 : 1.9475597582641058e-05
             let mae = Double(total)/Double(output.count)
             print("Full SD tile",profile,Date().timeIntervalSince(start),"MAE",mae,"peak",peak,"RGB8 MAE",mae*scale*255)
-            precondition(mae*scale*255 < 0.5)
+            if mae*scale*255 >= 0.5 { failures.append(profile.rawValue) }
         }
+        precondition(failures.isEmpty, "SD parity failed for \(failures)")
     }
 }

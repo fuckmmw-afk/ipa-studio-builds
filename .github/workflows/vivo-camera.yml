@@ -24,6 +24,7 @@ jobs:
           path: VivoCamera/dist/*
           if-no-files-found: error
       - name: Publish private release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
