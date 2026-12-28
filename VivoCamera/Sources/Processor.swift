@@ -39,26 +39,27 @@ final class Processor {
               let dst = dest.data?.assumingMemoryBound(to:UInt8.self)
         else { throw LocalError("Не удалось выделить память для обработки") }
         let stats: (seconds:Double,blocks:Int,changed:Int)
-        if let profile = mode.profile {
+        if mode == .chroma {
+            let start = CACurrentMediaTime()
+            try MagicCNR.run(raw,dst,width:w,height:h)
+            stats = (CACurrentMediaTime()-start,1,0)
+        } else if let profile = mode.profile {
             guard let resources = Bundle.main.resourceURL else { throw SDPipeline.Failure.plan }
             let folder = resources.appendingPathComponent("SD").appendingPathComponent(profile.rawValue)
             let pipeline = try SDPipeline(profile:profile,directory:folder)
             let start = CACurrentMediaTime()
-            let blocks = fast ? 1 : 4
             var completed = 0
-            var tile = 0
-            let changed = try SDFrame.run(raw,dst,inputWidth:w,inputHeight:h,profile:profile,single:fast) { codes in
-                tile += 1
+            let changed = try SDFrame.run(raw,dst,inputWidth:w,inputHeight:h,profile:profile) { codes in
                 var previous = CACurrentMediaTime()
-                return try pipeline.run(codes) { stage, values in
+                return try pipeline.runBatch(codes) { stage, values in
                     completed += 1
-                    progress("\(title) · блок \(tile)/\(blocks) · \(completed * 100 / (41*blocks))%")
+                    progress("\(title) · \(completed * 100 / 41)%")
                     let now = CACurrentMediaTime()
-                    journal.log("sd.stage","\(profile) tile=\(tile) stage=\(stage) count=\(values.count) seconds=\(now-previous)")
+                    journal.log("sd.stage","\(profile) tiles=\(values.count) stage=\(stage) count=\(values[0].count) seconds=\(now-previous)")
                     previous = now
                 }
             }
-            stats = (CACurrentMediaTime()-start,tile,changed)
+            stats = (CACurrentMediaTime()-start,4,changed)
         } else {
             let model = try load(mode == .vit ? "VivoViT" : "VivoGAN")
             stats = try GANFrame.run(model,raw,dst,width:w,height:h,vit:mode == .vit) { done,total in
@@ -84,18 +85,7 @@ final class Processor {
         guard let image = photo.cgImage, image.width >= 640, image.height >= 480 else {
             throw LocalError("Для CNR нужен кадр от 640 × 480")
         }
-        let w: Int, h: Int
-        if fast && mode.profile != nil {
-            w = image.width >= image.height ? 640 : 480
-            h = image.width >= image.height ? 480 : 640
-        } else if fast {
-            let ratio = min(1.0,1024.0/Double(max(image.width,image.height)))
-            w = max(544,Int((Double(image.width)*ratio).rounded()))
-            h = max(544,Int((Double(image.height)*ratio).rounded()))
-        } else {
-            w = image.width
-            h = image.height
-        }
+        let w = image.width, h = image.height
         journal.log("processing.begin","width=\(w) height=\(h) sRGB")
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,

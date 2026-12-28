@@ -14,37 +14,86 @@ enum SDFrame {
         }
     }
 
+    // libvivo_magic clLanczos3ResizeRGBU8ToRGBF32, including the unusual tap order.
+    static let table: [Float] = (0...30).map { i in
+        if i == 0 { return 1 }
+        let x = Double(Float(i)/10)
+        let a = x * Double.pi
+        return Float(sin(a)*3*sin(a/3)/(x*(Double.pi*Double.pi)*x))
+    }
+    struct Taps {
+        var index = SIMD8<Int32>(repeating:0)
+        var weight = SIMD8<Float>(repeating:0)
+        init(_ i:Int, _ n:Int, _ m:Int) {
+            let f = max(0,min(Float(n-1),(Float(i)+0.5)*(Float(n)/Float(m))-0.5))
+            var sum:Float = 0
+            for (k,d) in [-1,0,1,2,3,-2].enumerated() {
+                let t = min(n-1,max(0,Int(f)+d))
+                index[k] = Int32(t)
+                weight[k] = SDFrame.table[Int(abs(f-Float(t))*10)]
+                sum += weight[k]
+            }
+            weight /= SIMD8<Float>(repeating:sum)
+        }
+    }
+    static func prepare(_ src:UnsafePointer<UInt8>,_ w:Int,_ h:Int) -> [Float] {
+        let xs = (0..<width).map { Taps($0,w,width) }
+        var result = [Float](repeating:0,count:width*height*3)
+        var line = [SIMD3<Float>](repeating:.zero,count:width)
+        for j in 0..<height {
+            let y = Taps(j,h,height)
+            for k in 0..<6 {
+                let row = Int(y.index[k])*w*4
+                for i in 0..<width {
+                    let x = xs[i]
+                    var rgb = SIMD3<Float>.zero
+                    for a in 0..<6 {
+                        let p = row+Int(x.index[a])*4
+                        let pixel = SIMD3<Float>(Float(src[p]),Float(src[p+1]),Float(src[p+2]))
+                        rgb += pixel*x.weight[a]
+                    }
+                    if k == 0 { line[i] = .zero }
+                    line[i] += rgb.rounded(.down)*y.weight[k]
+                }
+            }
+            for i in 0..<width {
+                for c in 0..<3 { result[(j*width+i)*3+c] = min(255,max(0,line[i][c]))/255 }
+            }
+        }
+        return result
+    }
+
     static func run(_ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>,
-                    inputWidth w: Int, inputHeight h: Int, profile: SDProfile, single: Bool = false,
-                    infer: ([UInt16]) throws -> [UInt16]) throws -> Int {
+                    inputWidth w: Int, inputHeight h: Int, profile: SDProfile,
+                    infer: ([[UInt16]]) throws -> [[UInt16]]) throws -> Int {
         guard w >= 2, h >= 2 else { throw GANFrame.Failure.dimensions }
-        let width = single ? tw : Self.width, height = single ? th : Self.height
-        var rgb = [Float](repeating:0,count:width*height*3)
-        let inputX = (0..<width).map { Position($0,w,width) }
-        let inputY = (0..<height).map { Position($0,h,height) }
+        let source = prepare(src,w,h)
+        var rgb = [Float](repeating:0,count:source.count)
         let plane = tw*th
         let zp: Float = profile == .base ? 8161 : 7980
         let scale: Float = profile == .base ? 2.253347156511154e-05 : 1.9475597582641058e-05
         var tiles = [(GANFrame.Span,GANFrame.Span,[UInt16])]()
         let rows = try GANFrame.axis(height,tile:th)
         let cols = try GANFrame.axis(width,tile:tw)
+        var inputs = [[UInt16]]()
         for row in rows {
             for col in cols {
                 var codes = [UInt16](repeating:0,count:3*plane)
                 for j in 0..<th {
-                    let y = inputY[row.start+j]
                     for i in 0..<tw {
-                        let x = inputX[col.start+i]
-                        let p = (y.start*w+x.start)*4
-                        for c in 0..<3 {
-                            let a = Float(src[p+c])*(1-x.fraction)+Float(src[p+4+c])*x.fraction
-                            let b = Float(src[p+4*w+c])*(1-x.fraction)+Float(src[p+4*w+4+c])*x.fraction
-                            codes[c*plane+j*tw+i] = UInt16(min(65535,(a*(1-y.fraction)+b*y.fraction)*257))
-                        }
+                        let p = ((row.start+j)*width+col.start+i)*3
+                        for c in 0..<3 { codes[c*plane+j*tw+i] = UInt16(source[p+c]*65535) }
                     }
                 }
-                let output = try infer(codes)
-                guard output.count == codes.count else { throw GANFrame.Failure.invalidOutput }
+                inputs.append(codes)
+            }
+        }
+        let outputs = try infer(inputs)
+        guard outputs.count == inputs.count else { throw GANFrame.Failure.invalidOutput }
+        for row in rows {
+            for col in cols {
+                let output = outputs[tiles.count]
+                guard output.count == plane*3 else { throw GANFrame.Failure.invalidOutput }
                 func sample(_ x:Int,_ y:Int,_ c:Int) -> Float {
                     let v = output[c*plane+(y-row.start)*tw+x-col.start]
                     return max(0,min(1,(Float(v)-zp)*scale))
@@ -79,6 +128,8 @@ enum SDFrame {
             if r<width { edge(r,t,16,row.length,false,true) }
             if b<height { edge(l,b,col.length,16,true,true) }
         }
+        // iPhone adaptation: lift only the fused correction to the original sampling grid.
+        for i in rgb.indices { rgb[i] -= source[i] }
         let outputX = (0..<w).map { Position($0,width,w) }
         var changed = 0
         for j in 0..<h {
@@ -90,12 +141,60 @@ enum SDFrame {
                 for c in 0..<3 {
                     let a = rgb[p+c]*(1-x.fraction)+rgb[p+3+c]*x.fraction
                     let b = rgb[p+3*width+c]*(1-x.fraction)+rgb[p+3*width+3+c]*x.fraction
-                    dst[off+c] = UInt8(clamping:Int(((a*(1-y.fraction)+b*y.fraction)*255).rounded()))
+                    dst[off+c] = UInt8(clamping:Int((Float(src[off+c])+(a*(1-y.fraction)+b*y.fraction)*255).rounded()))
                     if dst[off+c] != src[off+c] { changed += 1 }
                 }
                 dst[off+3] = 255
             }
         }
         return changed
+    }
+}
+
+// Separate GanProcess path at +0x44824, not a mandatory filter on the network outputs.
+enum MagicCNR {
+    static func run(_ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>,
+                    width w:Int, height h:Int) throws {
+        guard w > 3, h > 3 else { throw GANFrame.Failure.dimensions }
+        func reflect(_ i:Int,_ n:Int) -> Int { i >= n ? 2*(n-1)-i : abs(i) }
+        func read(_ p:Int) -> SIMD3<Float> {
+            SIMD3<Float>(Float(src[p]),Float(src[p+1]),Float(src[p+2]))/255
+        }
+        func luma(_ rgb:SIMD3<Float>) -> Float {
+            min(1,max(0,0.299*rgb.x + 0.587*rgb.y + 0.114*rgb.z))
+        }
+        var uv = [SIMD2<Float>](repeating:.zero,count:w+6)
+        var ring = [SIMD2<Float>](repeating:.zero,count:7*w)
+        for j in 0..<h {
+            for y in min(h,j == 0 ? 0 : j+3)..<min(h,j+4) {
+                for x in 0..<w {
+                    let rgb = read((y*w+x)*4)
+                    let v = luma(rgb)
+                    let cr = min(1,max(0,(rgb.x-v)*0.713+0.5))
+                    let cb = min(1,max(0,(rgb.z-v)*0.564+0.5))
+                    uv[x+3] = SIMD2<Float>(cr,cb)
+                }
+                for k in 1...3 {
+                    uv[3-k] = uv[3+k]
+                    uv[w+2+k] = uv[w+2-k]
+                }
+                for x in 0..<w {
+                    var acc = SIMD2<Float>.zero
+                    for k in 0..<7 { acc += uv[x+k] }
+                    ring[y%7*w+x] = acc/7
+                }
+            }
+            let offsets = (-3...3).map { reflect(j+$0,h)%7*w }
+            for x in 0..<w {
+                let p = (j*w+x)*4
+                let v = luma(read(p))
+                var acc = SIMD2<Float>.zero
+                for off in offsets { acc += ring[off+x] }
+                let cr = acc.x/7-0.5, cb = acc.y/7-0.5
+                let rgb = SIMD3<Float>(v+1.403*cr,v-0.714*cr-0.344*cb,v+1.773*cb)
+                for c in 0..<3 { dst[p+c] = UInt8(clamping:Int((rgb[c]*255).rounded())) }
+                dst[p+3] = 255
+            }
+        }
     }
 }

@@ -1,6 +1,12 @@
 import Foundation
 @main struct FrameCheck {
     static func main() throws {
+        let pattern = (0..<(17*11*4)).map { i in UInt8(truncatingIfNeeded:(i*37) ^ (i/3)) }
+        var uv = [UInt8](repeating:0,count:pattern.count)
+        try MagicCNR.run(pattern,&uv,width:17,height:11)
+        let expected = Array(Data(base64Encoded:"GSIY/7G0qP89TUP/t8K5/25ta/9VTk//lI2V/y4sMf/Bxsz/TVBW/73Dxf98gX//SkpQ/66ztv8tJzf/zcDH/3FqcP++zb7/iY+G/2pzbP+gqZ//T1FL/6amn/9raGj/UlBO/5OZl/8fIyX/0dXV/1FUUv/BwMb/YWNp/2FacP+lm6r/Kigz/8PGwP9ESEb/t7+0/5ObkP9lZV7/oKCY/1NSUP/Kysb/Zmhk/2dpa/+JjI7/Jywp/5WVmv9PTk7/k4yZ/0g8Qf9xa2//nqmq/1ViYf+hr6n/QEhC/5ygmv+eoJv/d3V1/9HQz/8mJSX/pKSq/z1BRf+Znp7/nJ6j/15fW//X1Nr/NDI0/7y7uP8xNDz/cnh3/4aSjP9VXlX/qayk/z0/OP+WkpH/sK2r/3p4eP/Rztb/U1Rb/7W6u/8rLzb/mpya/6Kcn/9hXVv/0si8/zk+SP+ms7P/IzIy/3N7e/+fpqH/VlpW/8XAxP8yMDT/m5ug/yIjLv9wdX3/Gh8l/6yyvP9CSkj/u7++/2lvbv9UUUT/loua/yguM/++ycf/S1FT/73EwP98gX7/S0pL/6+zsv8pKyz/w8TL/2lucf/CyMr/iI2T/21yav+kqJ3/TlJH/6mnkf9qZ27/SVNV/5Gblv8fIiT/z9bS/01WUP/AwsD/YWRi/15gXv+foKT/KCot/8LFyP9ER0z/ur23/5Gblf9eaGL/nKGZ/1xNVv/Hys//Ymlm/2Zpb/+HjY7/Jiws/5OWmv9KUFD/jJGR/z9ARP9sbm//pKem/11eY/+prKT/PklC/5yhlf+co5f/fnJ2/8zS0v8eKSb/oqSt/ztCRf+Znp//m56l/1hgZP/N2dv/LTU1/7e9uf8zNDb/dnV6/4mRiv9PYFb/pqyo/zo/Pv+hjY//rq2t/3d6d//N0Nb/UFZY/7W6uf8tLjT/l52g/5aho/9aYGL/x8vJ/zw+Qf+vrrf/KC8x/299e/+hpKP/VVpW/w==")!)
+        for i in uv.indices { precondition(abs(Int(uv[i])-Int(expected[i])) <= 1) }
+        print("Magic CNR reflected edges",uv.count)
         let cases: [(Float,VivoMode?)] = [
             (1, nil),
             (9.89, nil),
@@ -24,19 +30,19 @@ import Foundation
         for (z,m) in cases { precondition(VivoMode.route(z) == m) }
         print("Vivo zoom profiles",cases.count)
         for profile in SDProfile.allCases {
-            for single in [true,false] {
-            let w = single ? 640 : 1216, h = single ? 480 : 896
+            for w in [1216,4032] {
+            let h = w == 1216 ? 896 : 3024
             let src = (0..<(w*h*4)).map { UInt8(truncatingIfNeeded: $0/4) }
             var dst = [UInt8](repeating:0,count:src.count)
             var count = 0
-            let changed = try SDFrame.run(src,&dst,inputWidth:w,inputHeight:h,profile:profile,single:single) { codes in
+            let changed = try SDFrame.run(src,&dst,inputWidth:w,inputHeight:h,profile:profile) { codes in
                 // Identity through the actual I/O quantizers, only for the geometry test.
-                count += 1
+                count += codes.count
                 let z: Float = profile == .base ? 8161 : 7980
                 let scale: Float = profile == .base ? 2.253347156511154e-05 : 1.9475597582641058e-05
-                return codes.map { UInt16((Float($0)/65535/scale + z).rounded()) }
+                return codes.map { tile in tile.map { UInt16((Float($0)/65535/scale + z).rounded()) } }
             }
-            precondition(count == (single ? 1 : 4) && changed == 0)
+            precondition(count == 4 && changed == 0)
             for i in stride(from:3,to:dst.count,by:4) { precondition(dst[i] == 255) }
             print("SD frame geometry",profile,count,w*h*3)
             }

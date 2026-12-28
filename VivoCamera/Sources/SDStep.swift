@@ -35,6 +35,7 @@ enum VivoMode: String, CaseIterable {
     case unet = "GAN UNet"
     case base = "SD Base"
     case high = "SD High"
+    case chroma = "UV"
     var profile: SDProfile? {
         switch self {
         case .base: return .base
