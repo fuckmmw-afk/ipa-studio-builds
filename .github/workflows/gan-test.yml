@@ -15,3 +15,13 @@ jobs:
       - run: cd GANTests && cp Compare.swift "$RUNNER_TEMP/main.swift" && xcrun swiftc -O "$RUNNER_TEMP/main.swift" Fusion.swift ../VivoCamera/Sources/GANFrame.swift -o "$RUNNER_TEMP/compare" && "$RUNNER_TEMP/compare"
       - run: xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" VivoCamera/Sources/*.swift
       - run: cd SDTests && xcrun swiftc -g main.swift ../VivoCamera/Sources/SDStep.swift -o "$RUNNER_TEMP/codec" && "$RUNNER_TEMP/codec"
+      - name: Run complete SD graphs on synthetic RGB
+        run: |
+          cd SDTests
+          for p in Programs/*; do
+            for codec in encoder decoder; do
+              cp -R "$(basename "$p")_$codec.mlpackage" "$p/$codec.mlpackage"
+            done
+          done
+          xcrun swiftc -O -parse-as-library Chain.swift ../VivoCamera/Sources/SD{Step,Pipeline}.swift -o "$RUNNER_TEMP/chain"
+          "$RUNNER_TEMP/chain"
