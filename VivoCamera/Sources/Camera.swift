@@ -24,6 +24,22 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     private var active = false
     private var captureMode = VivoMode.vit
     @Published var mode = VivoMode.vit
+    @Published var automatic = false
+    @Published private(set) var resultMode = VivoMode.vit
+    private var skipped = false
+    var equivalent: Float? {
+        guard let d = lenses.first(where: { $0.id == selected })?.device,
+              d.position == .back,
+              let main = lenses.first(where: { $0.device.position == .back && $0.device.deviceType == .builtInWideAngleCamera })?.device else { return nil }
+        let a = Double(main.activeFormat.videoFieldOfView)
+        let b = Double(d.activeFormat.videoFieldOfView)
+        guard a > 0, b > 0, a < 180, b < 180 else { return nil }
+        return Float(zoom * tan(a * .pi / 360) / tan(b * .pi / 360))
+    }
+    var autoLabel: String {
+        guard let z = equivalent else { return "Оригинал · нужен задний объектив" }
+        return String(format:"≈ %.2f× · ",z) + (VivoMode.route(z)?.rawValue ?? "Оригинал")
+    }
     private var wantsProcessing = false
     private var originalData: Data?
     private var rotation: AVCaptureVideoOrientation = .portrait
@@ -144,8 +160,13 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         status = ""
         error = nil
         viewIndex = 0
-        let choice = mode
-        let process = enabled
+        let z = equivalent
+        let route = automatic ? z.flatMap(VivoMode.route) : mode
+        let choice = route ?? mode
+        resultMode = choice
+        let process = enabled && route != nil
+        skipped = enabled && route == nil
+        journal.log("route","auto=\(automatic) equivalent=\(z ?? 0) model=\(process ? choice.rawValue : "skip")")
         switch UIDevice.current.orientation {
         case .landscapeLeft: rotation = .landscapeRight
         case .landscapeRight: rotation = .landscapeLeft
@@ -176,7 +197,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
                 self.originalData = data
                 self.original = ui
                 self.ready = false
-                self.status = process ? "Обработка на iPhone…" : "Обработка выключена"
+                self.status = process ? "Обработка на iPhone…" : (self.skipped ? "Авто · исходный кадр без обработки" : "Обработка выключена")
                 if !process { self.busy = false }
             }
             if self.session.isRunning { self.session.stopRunning() }
@@ -195,7 +216,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
                         x: image.width/2-144, y: image.height/2-144, width: 288, height: 288)) {
                         self.centerCrop = UIImage(cgImage: crop,scale: 1,orientation: ui.imageOrientation)
                     }
-                    self.viewIndex = result.2 == nil ? 1 : 2
+                    self.viewIndex = 2
                     self.status = String(format: "Всего %.2f с · %@", elapsed, result.1)
                     self.busy = false
                 }

@@ -7,20 +7,6 @@ struct LocalError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-enum VivoMode: String, CaseIterable {
-    case vit = "GAN ViT"
-    case unet = "GAN UNet"
-    case base = "SD Base"
-    case high = "SD High"
-    var profile: SDProfile? {
-        switch self {
-        case .base: return .base
-        case .high: return .highratio
-        default: return nil
-        }
-    }
-}
-
 // All calls run serially on the capture queue.
 final class Processor {
     static let shared = Processor()
@@ -83,7 +69,7 @@ final class Processor {
         return (info, UIImage(cgImage:cg,scale:1,orientation:orientation))
     }
 
-    func run(_ photo: UIImage, mode: VivoMode, progress: (String) -> Void) throws -> (UIImage,String,UIImage?) {
+    func run(_ photo: UIImage, mode: VivoMode, progress: (String) -> Void) throws -> (UIImage?,String,UIImage) {
         guard let image = photo.cgImage, image.width >= 640, image.height >= 480 else {
             throw LocalError("Для CNR нужен кадр от 640 × 480")
         }
@@ -95,62 +81,64 @@ final class Processor {
               let pixels = ctx.data?.assumingMemoryBound(to: UInt8.self)
         else { throw LocalError("Недостаточно памяти для кадра") }
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        let diagnostic: String
-        var feature: UIImage?
-        do { (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,mode:mode,progress:progress) }
-        catch { journal.error(mode.rawValue,error); diagnostic = "Ошибка " + mode.rawValue + " · " + error.localizedDescription }
-        progress("Vivo CNR…")
-        let net = try load("VivoCNR")
-        let x = try MLMultiArray(shape: [1,3,480,640], dataType: .float32)
-        let src = x.dataPointer.assumingMemoryBound(to: Float.self)
-        let xs = x.strides.map { $0.intValue }
-        var inference = 0.0
-        var absoluteChange = 0
-        // Keep a separate destination so overlapping reads always see the original.
-        guard let dest = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
-                                   space: space, bitmapInfo: ctx.bitmapInfo.rawValue),
-              let dst = dest.data?.assumingMemoryBound(to: UInt8.self)
-        else { throw LocalError("Недостаточно памяти для результата") }
-        defer { withExtendedLifetime(ctx) {} }
-        for y in stride(from: 0, to: h, by: 474) {
-            for left in stride(from: 0, to: w, by: 634) {
-                try autoreleasepool {
-                    let ox = min(w-640,max(0,left-3)), oy = min(h-480,max(0,y-3))
-                    journal.log("cnr.tile.begin","src=\(ox),\(oy) dst=\(left),\(y) shape=1x3x480x640")
-                    for j in 0..<480 {
-                        let row = (oy+j)*w+ox
-                        for i in 0..<640 {
-                            let s = (row+i)*4
-                            let d = j*xs[2]+i*xs[3]
-                            for c in 0..<3 { src[d+c*xs[1]] = Float(pixels[s+c])/255 }
-                        }
-                    }
-                    let start = CACurrentMediaTime()
-                    let out = try predict(net,x,"rgb","filtered",[1,3,480,640])
-                    inference += CACurrentMediaTime() - start
-                    let os = out.strides.map { $0.intValue }
-                    journal.log("cnr.tile.predict","ms=\((CACurrentMediaTime()-start)*1000) strides=\(os)")
-                    let data = out.dataPointer.assumingMemoryBound(to: Float.self)
-                    defer { withExtendedLifetime(out) {} }
-                    for j in y..<min(y+474,h) {
-                        for i in left..<min(left+634,w) {
-                            let q = (j-oy)*os[2]+(i-ox)*os[3]
-                            let p = (j*w+i)*4
-                            for c in 0..<3 {
-                                let v = data[q+c*os[1]]
-                                guard v.isFinite else { throw LocalError("CNR вернул NaN или Inf") }
-                                dst[p+c] = UInt8((max(0,min(1,v))*255).rounded())
-                                absoluteChange += abs(Int(dst[p+c]) - Int(pixels[p+c]))
+        let (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,mode:mode,progress:progress)
+        do {
+            progress("Vivo CNR…")
+            let net = try load("VivoCNR")
+            let x = try MLMultiArray(shape: [1,3,480,640], dataType: .float32)
+            let src = x.dataPointer.assumingMemoryBound(to: Float.self)
+            let xs = x.strides.map { $0.intValue }
+            var inference = 0.0
+            var absoluteChange = 0
+            // Keep a separate destination so overlapping reads always see the original.
+            guard let dest = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
+                                       space: space, bitmapInfo: ctx.bitmapInfo.rawValue),
+                  let dst = dest.data?.assumingMemoryBound(to: UInt8.self)
+            else { throw LocalError("Недостаточно памяти для результата") }
+            defer { withExtendedLifetime(ctx) {} }
+            for y in stride(from: 0, to: h, by: 474) {
+                for left in stride(from: 0, to: w, by: 634) {
+                    try autoreleasepool {
+                        let ox = min(w-640,max(0,left-3)), oy = min(h-480,max(0,y-3))
+                        journal.log("cnr.tile.begin","src=\(ox),\(oy) dst=\(left),\(y) shape=1x3x480x640")
+                        for j in 0..<480 {
+                            let row = (oy+j)*w+ox
+                            for i in 0..<640 {
+                                let s = (row+i)*4
+                                let d = j*xs[2]+i*xs[3]
+                                for c in 0..<3 { src[d+c*xs[1]] = Float(pixels[s+c])/255 }
                             }
-                            dst[p+3] = 255
                         }
+                        let start = CACurrentMediaTime()
+                        let out = try predict(net,x,"rgb","filtered",[1,3,480,640])
+                        inference += CACurrentMediaTime() - start
+                        let os = out.strides.map { $0.intValue }
+                        journal.log("cnr.tile.predict","ms=\((CACurrentMediaTime()-start)*1000) strides=\(os)")
+                        let data = out.dataPointer.assumingMemoryBound(to: Float.self)
+                        defer { withExtendedLifetime(out) {} }
+                        for j in y..<min(y+474,h) {
+                            for i in left..<min(left+634,w) {
+                                let q = (j-oy)*os[2]+(i-ox)*os[3]
+                                let p = (j*w+i)*4
+                                for c in 0..<3 {
+                                    let v = data[q+c*os[1]]
+                                    guard v.isFinite else { throw LocalError("CNR вернул NaN или Inf") }
+                                    dst[p+c] = UInt8((max(0,min(1,v))*255).rounded())
+                                    absoluteChange += abs(Int(dst[p+c]) - Int(pixels[p+c]))
+                                }
+                                dst[p+3] = 255
+                            }
+                        }
+                        journal.log("cnr.tile.end","dst=\(left),\(y)")
                     }
-                    journal.log("cnr.tile.end","dst=\(left),\(y)")
                 }
             }
+            guard let cg = dest.makeImage() else { throw LocalError("Ошибка сборки кадра") }
+            let result = UIImage(cgImage: cg, scale: photo.scale, orientation: photo.imageOrientation)
+            return (result, String(format: "CNR %.2f с\n%@\nИзменение CNR в RGB %.2f из 255", inference, diagnostic, Double(absoluteChange)/Double(w*h*3)),feature)
+        } catch {
+            journal.error("cnr",error)
+            return (nil,diagnostic + "\nОшибка CNR · " + error.localizedDescription,feature)
         }
-        guard let cg = dest.makeImage() else { throw LocalError("Ошибка сборки кадра") }
-        let result = UIImage(cgImage: cg, scale: photo.scale, orientation: photo.imageOrientation)
-        return (result, String(format: "CNR %.2f с\n%@\nИзменение CNR в RGB %.2f из 255", inference, diagnostic, Double(absoluteChange)/Double(w*h*3)),feature)
     }
 }

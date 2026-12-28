@@ -29,3 +29,24 @@ enum SDProfile: String, CaseIterable {
     }
     enum StepError: Error { case invalidLatent }
 }
+
+enum VivoMode: String, CaseIterable {
+    case vit = "GAN ViT"
+    case unet = "GAN UNet"
+    case base = "SD Base"
+    case high = "SD High"
+    var profile: SDProfile? {
+        switch self {
+        case .base: return .base
+        case .high: return .highratio
+        default: return nil
+        }
+    }
+    // NiceMagicConfig.xml default route, Vivo Bayer profile 3, no special-scene override.
+    static func route(_ zoom: Float) -> VivoMode? {
+        guard zoom >= 9.9, zoom < 1000 else { return nil }
+        if zoom < 26 { return .unet }
+        if zoom < 48.6 { return .vit }
+        return zoom < 89 ? .base : .high
+    }
+}

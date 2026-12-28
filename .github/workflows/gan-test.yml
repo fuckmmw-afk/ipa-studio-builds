@@ -32,6 +32,9 @@ jobs:
           xcodebuild -quiet -project VivoCamera.xcodeproj -scheme VivoCamera -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/Camera" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
           app="$RUNNER_TEMP/Camera/Build/Products/Release-iphoneos/VivoCamera.app"
           test -x "$app/VivoCamera"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "0.2.$GITHUB_RUN_NUMBER"
+          test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist")" = AppIcon
+          test -s "$app/Assets.car"
           for name in VivoGAN VivoViT VivoCNR; do test -d "$app/$name.mlmodelc"; done
           for p in base highratio; do
             test "$(find "$app/SD/$p" -name '*.mlmodelc' | wc -l)" -eq 40

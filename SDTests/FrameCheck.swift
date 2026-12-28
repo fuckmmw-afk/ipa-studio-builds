@@ -1,6 +1,28 @@
 import Foundation
 @main struct FrameCheck {
     static func main() throws {
+        let cases: [(Float,VivoMode?)] = [
+            (1, nil),
+            (9.89, nil),
+            (9.9, .unet),
+            (10, .unet),
+            (23.99, .unet),
+            (24, .unet),
+            (25.99, .unet),
+            (26, .vit),
+            (40, .vit),
+            (48.59, .vit),
+            (48.6, .base),
+            (50, .base),
+            (80, .base),
+            (88.999, .base),
+            (89, .high),
+            (100, .high),
+            (999, .high),
+            (1000, nil)
+        ]
+        for (z,m) in cases { precondition(VivoMode.route(z) == m) }
+        print("Vivo zoom profiles",cases.count)
         for profile in SDProfile.allCases {
             let w = 1216, h = 896
             let src = (0..<(w*h*4)).map { UInt8(truncatingIfNeeded: $0/4) }

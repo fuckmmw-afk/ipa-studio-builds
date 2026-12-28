@@ -18,7 +18,7 @@ app="$dd/Payload/VivoCamera.app"
 ditto "$dd/Build/Products/Release-iphoneos/VivoCamera.app" "$app"
 test -x "$app/VivoCamera"
 plutil -lint "$app/Info.plist"
-test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "0.1.${GITHUB_RUN_NUMBER:-1}"
+test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "0.2.${GITHUB_RUN_NUMBER:-1}"
 plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist" | grep -qx AppIcon
 test -s "$app/Assets.car"
 lipo "$app/VivoCamera" -verify_arch arm64

@@ -58,16 +58,16 @@ struct CameraScreen: View {
                             .gesture(MagnificationGesture().onChanged { scale = min(8,max(1,baseScale * $0)) }.onEnded { _ in baseScale = scale })
                             .onTapGesture(count: 2) { scale = scale > 1 ? 1 : 3; baseScale = scale }
                     }
-                    if cam.processed != nil {
+                    if cam.feature != nil {
                         Picker("Сравнение", selection: $cam.viewIndex) {
                             Text("Оригинал").tag(0)
-                            Text("Vivo CNR").tag(1)
+                            if cam.processed != nil { Text("Vivo CNR").tag(1) }
                             if cam.centerCrop != nil { Text("Центр").tag(3) }
-                            if cam.feature != nil { Text(cam.mode.rawValue).tag(2) }
+                            if cam.feature != nil { Text(cam.resultMode.rawValue).tag(2) }
                         }.pickerStyle(.segmented).disabled(cam.busy)
                         .onChange(of: cam.viewIndex) { _ in cam.saved = "" }
                     }
-                    if cam.viewIndex == 2 { Text(cam.mode.rawValue + " · полный кадр").font(.caption) }
+                    if cam.viewIndex == 2 { Text(cam.resultMode.rawValue + " · полный кадр").font(.caption) }
                     if cam.viewIndex == 3 { Text("Центр оригинала · 288 × 288").font(.caption) }
                     if cam.busy { ProgressView() }
                     Text(cam.status).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
@@ -79,11 +79,16 @@ struct CameraScreen: View {
                 VStack {
                     HStack { Spacer(); logs }
                     if cam.enabled {
-                        Picker("Модель", selection: $cam.mode) {
-                            ForEach(VivoMode.allCases, id: \.self) { mode in
-                                Text(mode.rawValue).tag(mode)
-                            }
-                        }.pickerStyle(.segmented).disabled(cam.busy)
+                        Toggle("Авто по зуму",isOn:$cam.automatic).disabled(cam.busy)
+                        if cam.automatic {
+                            Text(cam.autoLabel).font(.caption.monospacedDigit())
+                        } else {
+                            Picker("Модель", selection: $cam.mode) {
+                                ForEach(VivoMode.allCases, id: \.self) { mode in
+                                    Text(mode.rawValue).tag(mode)
+                                }
+                            }.pickerStyle(.segmented).disabled(cam.busy)
+                        }
                     }
                     Toggle(isOn: $cam.enabled) {
                         VStack(alignment: .leading) {

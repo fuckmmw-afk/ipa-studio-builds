@@ -7,7 +7,7 @@ struct Chain {
         setbuf(stdout,nil)
         for profile in SDProfile.allCases {
             let folder = URL(fileURLWithPath:"Programs/\(profile.rawValue)", isDirectory:true)
-            guard FileManager.default.fileExists(atPath:folder.path) else { continue }
+            precondition(FileManager.default.fileExists(atPath:folder.path))
             let pipeline = try SDPipeline(profile:profile,directory:folder,compiled:false)
             var input = [UInt16](repeating: 0, count: 921600)
             for i in input.indices {
@@ -19,7 +19,19 @@ struct Chain {
                 print(profile,name,codes.count,codes.min()!,codes.max()!,codes.reduce(0) { $0 + Int($1) })
             }
             precondition(output.count == input.count && output.min() != output.max())
-            print("Full SD tile",profile,Date().timeIntervalSince(start))
+            let reference = try Data(contentsOf:URL(fileURLWithPath:profile.rawValue+".synthetic.u16"))
+            let expected = reference.withUnsafeBytes { Array($0.bindMemory(to:UInt16.self)) }
+            precondition(expected.count == output.count)
+            var peak = 0, total = 0
+            for i in expected.indices {
+                let d = abs(Int(expected[i])-Int(output[i]))
+                peak = max(peak,d)
+                total += d
+            }
+            let scale: Double = profile == .base ? 2.253347156511154e-05 : 1.9475597582641058e-05
+            let mae = Double(total)/Double(output.count)
+            print("Full SD tile",profile,Date().timeIntervalSince(start),"MAE",mae,"peak",peak,"RGB8 MAE",mae*scale*255)
+            precondition(mae*scale*255 < 0.5)
         }
     }
 }
