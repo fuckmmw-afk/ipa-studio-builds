@@ -7,6 +7,20 @@ struct LocalError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+enum VivoMode: String, CaseIterable {
+    case vit = "GAN ViT"
+    case unet = "GAN UNet"
+    case base = "SD Base"
+    case high = "SD High"
+    var profile: SDProfile? {
+        switch self {
+        case .base: return .base
+        case .high: return .highratio
+        default: return nil
+        }
+    }
+}
+
 // All calls run serially on the capture queue.
 final class Processor {
     static let shared = Processor()
@@ -31,21 +45,40 @@ final class Processor {
         else { throw LocalError("Неожиданный формат " + out) }
         return y
     }
-    private func restore(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation, vit: Bool) throws -> (String,UIImage) {
-        let model = try load(vit ? "VivoViT" : "VivoGAN")
-        let title = vit ? "GAN ViT" : "GAN UNet"
+    private func restore(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation, mode: VivoMode) throws -> (String,UIImage) {
+        let title = mode.rawValue
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let dest = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
                                   space:space,bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue),
               let dst = dest.data?.assumingMemoryBound(to:UInt8.self)
-        else { throw LocalError("Не удалось выделить память для GAN") }
-        let stats = try GANFrame.run(model,raw,dst,width:w,height:h,vit:vit)
-        guard let cg = dest.makeImage() else { throw LocalError("Не удалось собрать результат GAN") }
+        else { throw LocalError("Не удалось выделить память для обработки") }
+        let stats: (seconds:Double,blocks:Int,changed:Int)
+        if let profile = mode.profile {
+            guard let resources = Bundle.main.resourceURL else { throw SDPipeline.Failure.plan }
+            let folder = resources.appendingPathComponent("SD").appendingPathComponent(profile.rawValue)
+            let pipeline = try SDPipeline(profile:profile,directory:folder)
+            let start = CACurrentMediaTime()
+            var tile = 0
+            let changed = try SDFrame.run(raw,dst,inputWidth:w,inputHeight:h,profile:profile) { codes in
+                tile += 1
+                var previous = CACurrentMediaTime()
+                return try pipeline.run(codes) { stage, values in
+                    let now = CACurrentMediaTime()
+                    journal.log("sd.stage","\(profile) tile=\(tile) stage=\(stage) count=\(values.count) seconds=\(now-previous)")
+                    previous = now
+                }
+            }
+            stats = (CACurrentMediaTime()-start,tile,changed)
+        } else {
+            let model = try load(mode == .vit ? "VivoViT" : "VivoGAN")
+            stats = try GANFrame.run(model,raw,dst,width:w,height:h,vit:mode == .vit)
+        }
+        guard let cg = dest.makeImage() else { throw LocalError("Не удалось собрать результат обработки") }
         let info = String(format:"\(title) %.2f с · %d блоков · %.4f%% RGB",stats.seconds,stats.blocks,Double(stats.changed)*100/Double(w*h*3))
         return (info, UIImage(cgImage:cg,scale:1,orientation:orientation))
     }
 
-    func run(_ photo: UIImage, vit: Bool) throws -> (UIImage,String,UIImage?) {
+    func run(_ photo: UIImage, mode: VivoMode) throws -> (UIImage,String,UIImage?) {
         guard let image = photo.cgImage, image.width >= 640, image.height >= 480 else {
             throw LocalError("Для CNR нужен кадр от 640 × 480")
         }
@@ -59,8 +92,8 @@ final class Processor {
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         let diagnostic: String
         var feature: UIImage?
-        do { (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,vit:vit) }
-        catch { journal.error("gan",error); diagnostic = "Ошибка GAN · " + error.localizedDescription }
+        do { (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,mode:mode) }
+        catch { journal.error(mode.rawValue,error); diagnostic = "Ошибка " + mode.rawValue + " · " + error.localizedDescription }
         let net = try load("VivoCNR")
         let x = try MLMultiArray(shape: [1,3,480,640], dataType: .float32)
         let src = x.dataPointer.assumingMemoryBound(to: Float.self)

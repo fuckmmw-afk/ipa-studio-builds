@@ -63,11 +63,11 @@ struct CameraScreen: View {
                             Text("Оригинал").tag(0)
                             Text("Vivo CNR").tag(1)
                             if cam.centerCrop != nil { Text("Центр").tag(3) }
-                            if cam.feature != nil { Text(cam.vit ? "GAN ViT" : "GAN UNet").tag(2) }
+                            if cam.feature != nil { Text(cam.mode.rawValue).tag(2) }
                         }.pickerStyle(.segmented).disabled(cam.busy)
                         .onChange(of: cam.viewIndex) { _ in cam.saved = "" }
                     }
-                    if cam.viewIndex == 2 { Text(cam.vit ? "GAN ViT · полный кадр" : "GAN UNet · полный кадр").font(.caption) }
+                    if cam.viewIndex == 2 { Text(cam.mode.rawValue + " · полный кадр").font(.caption) }
                     if cam.viewIndex == 3 { Text("Центр оригинала · 288 × 288").font(.caption) }
                     if cam.busy { ProgressView() }
                     Text(cam.status).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
@@ -79,9 +79,10 @@ struct CameraScreen: View {
                 VStack {
                     HStack { Spacer(); logs }
                     if cam.enabled {
-                        Picker("Модель", selection: $cam.vit) {
-                            Text("GAN ViT").tag(true)
-                            Text("GAN UNet").tag(false)
+                        Picker("Модель", selection: $cam.mode) {
+                            ForEach(VivoMode.allCases, id: \.self) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
                         }.pickerStyle(.segmented).disabled(cam.busy)
                     }
                     Toggle(isOn: $cam.enabled) {

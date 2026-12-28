@@ -22,7 +22,11 @@ test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "0.
 plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist" | grep -qx AppIcon
 test -s "$app/Assets.car"
 lipo "$app/VivoCamera" -verify_arch arm64
-for model in Models/*.mlpackage; do test -d "$app/$(basename "$model" .mlpackage).mlmodelc"; done
+for model in Models/{VivoCNR,VivoGAN,VivoViT}.mlpackage; do test -d "$app/$(basename "$model" .mlpackage).mlmodelc"; done
+for profile in base highratio; do
+  test -s "$app/SD/$profile/plan.json"
+  test "$(find "$app/SD/$profile" -name "*.mlmodelc" | wc -l)" -eq 40
+done
 test ! -e "$app/embedded.mobileprovision"
 test ! -e "$app/_CodeSignature"
 mkdir -p dist

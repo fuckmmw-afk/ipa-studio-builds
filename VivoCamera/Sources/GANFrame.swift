@@ -10,7 +10,7 @@ enum GANFrame {
         let length: Int
     }
     static func axis(_ n: Int, tile: Int = 544) throws -> [Span] {
-        guard [288,544].contains(tile), (tile...100000).contains(n) else { throw Failure.dimensions }
+        guard [288,480,544,640].contains(tile), (tile...100000).contains(n) else { throw Failure.dimensions }
         let stride = tile-32
         let count = n == tile ? 1 : (n - 16 + stride-1) / stride
         return (0..<count).map { i in
