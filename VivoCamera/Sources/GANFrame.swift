@@ -47,7 +47,7 @@ enum GANFrame {
         }
     }
     static func run(_ model: MLModel, _ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>,
-                    width: Int, height: Int, vit: Bool = false, paired: Bool = true, progress: (Int,Int) -> Void = { _,_ in }) throws -> (seconds: Double, blocks: Int, changed: Int) {
+                    width: Int, height: Int, vit: Bool = false, paired: Bool = true, compute: GANCompute? = nil, url: URL? = nil, log: (String)->Void = { _ in }, progress: (Int,Int) -> Void = { _,_ in }) throws -> (seconds: Double, blocks: Int, changed: Int) {
         let tile = vit ? 288 : 544
         let rows = try axis(height,tile:tile), columns = try axis(width,tile:tile)
         let size = paired ? 2 : 1
@@ -83,13 +83,18 @@ enum GANFrame {
                             }
                         }
                     }
+                    var chosen = model
+                    if let compute = compute, let url = url, count == 2 {
+                        chosen = compute.choose(model,url:url,providers:providers,log:log)
+                    }
                     let start = ProcessInfo.processInfo.systemUptime
                     let predictions: [MLFeatureProvider]
                     if count == 2 {
                         let batch = MLArrayBatchProvider(array:providers)
-                        if let result = try? model.predictions(from:batch, options:MLPredictionOptions()), result.count == count {
+                        if let result = try? chosen.predictions(from:batch, options:MLPredictionOptions()), result.count == count {
                             predictions = (0..<count).map { result.features(at:$0) }
                         } else {
+                            if let url = url { compute?.reset(url,cpu:model) }
                             predictions = try providers.map { try model.prediction(from:$0) }
                         }
                     } else {
@@ -157,4 +162,54 @@ enum GANFrame {
         }
         return (seconds,rows.count*columns.count,changed)
     }
+}
+
+// Called on the serial processing queue. Keep only the winner for each model.
+final class GANCompute {
+    private var selected = [String:MLModel]()
+    func choose(_ cpu:MLModel, url:URL, providers:[MLDictionaryFeatureProvider],
+                log:(String)->Void) -> MLModel {
+        let key = url.path
+        if let m = selected[key] { return m }
+        let batch = MLArrayBatchProvider(array:providers)
+        func measure(_ m:MLModel) throws -> (Double,[Data]) {
+            try autoreleasepool {
+                _ = try m.predictions(from:batch, options:MLPredictionOptions())
+                let start = ProcessInfo.processInfo.systemUptime
+                let ys = try m.predictions(from:batch, options:MLPredictionOptions())
+                let elapsed = ProcessInfo.processInfo.systemUptime-start
+                guard ys.count == providers.count else { throw GANFrame.Failure.invalidOutput }
+                let data = try providers.indices.map { k -> Data in
+                    guard let a = ys.features(at:k).featureValue(for:"restored")?.multiArrayValue,
+                          let x = providers[k].featureValue(for:"rgb")?.multiArrayValue,
+                          a.dataType == .float32, a.shape == x.shape, a.strides == x.strides,
+                          a.strides.last?.intValue == 1, a.strides[0].intValue == a.count
+                    else { throw GANFrame.Failure.invalidOutput }
+                    return Data(bytes:a.dataPointer,count:a.count*4)
+                }
+                return (elapsed,data)
+            }
+        }
+        var best = cpu
+        defer { selected[key] = best }
+        do {
+            let (time,reference) = try measure(cpu)
+            var fastest = time
+            log("cpuOnly seconds=\(time)")
+            for units in [MLComputeUnits.cpuAndNeuralEngine,.cpuAndGPU] {
+                do {
+                    let config = MLModelConfiguration()
+                    config.computeUnits = units
+                    let m = try MLModel(contentsOf:url,configuration:config)
+                    let (t,out) = try measure(m)
+                    let exact = out == reference
+                    log("units=\(units.rawValue) seconds=\(t) exact=\(exact)")
+                    if exact && t < fastest*0.95 { best = m; fastest = t }
+                } catch { log("units=\(units.rawValue) rejected=\(error)") }
+            }
+        } catch { log("CPU batch unavailable: \(error)") }
+        log("selected=\(best.configuration.computeUnits.rawValue)")
+        return best
+    }
+    func reset(_ url:URL, cpu:MLModel) { selected[url.path] = cpu }
 }

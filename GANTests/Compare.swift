@@ -55,7 +55,7 @@ func test() throws {
     let width = 1031, height = 769
     let src = (0..<(width*height*4)).map { UInt8(truncatingIfNeeded: $0/4) }
     var dst = [UInt8](repeating:0,count:src.count)
-    let stats = try GANFrame.run(model,src,&dst,width:width,height:height)
+    let stats = try GANFrame.run(model,src,&dst,width:width,height:height,compute:GANCompute(),url:url,log:{ print("GAN compute",$0) })
     precondition(stats.blocks == 4)
     var serial = [UInt8](repeating:0,count:src.count)
     let baseline = try GANFrame.run(model,src,&serial,width:width,height:height,vit:false,paired:false)
@@ -114,7 +114,7 @@ func vitTest() throws {
     let w = 545, h = 300
     let src = (0..<(w*h*4)).map { UInt8(truncatingIfNeeded:$0/4) }
     var dst = [UInt8](repeating:0,count:src.count)
-    let stats = try GANFrame.run(model,src,&dst,width:w,height:h,vit:true)
+    let stats = try GANFrame.run(model,src,&dst,width:w,height:h,vit:true,compute:GANCompute(),url:url,log:{ print("ViT compute",$0) })
     print("ViT frame",stats)
     precondition(stats.blocks == 6)
     var serial = [UInt8](repeating:0,count:src.count)

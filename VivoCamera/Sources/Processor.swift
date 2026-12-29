@@ -10,6 +10,7 @@ struct LocalError: LocalizedError {
 // All calls run serially on the capture queue.
 final class Processor {
     static let shared = Processor()
+    private let compute = GANCompute()
     private var models = [String: MLModel]()
     private func load(_ name: String) throws -> MLModel {
         if let m = models[name] { journal.log("model.cached",name); return m }
@@ -61,8 +62,11 @@ final class Processor {
             }
             stats = (CACurrentMediaTime()-start,4,changed)
         } else {
-            let model = try load(mode == .vit ? "VivoViT" : "VivoGAN")
-            stats = try GANFrame.run(model,raw,dst,width:w,height:h,vit:mode == .vit) { done,total in
+            let name = mode == .vit ? "VivoViT" : "VivoGAN"
+            let model = try load(name)
+            let url = Bundle.main.url(forResource:name,withExtension:"mlmodelc")
+            stats = try GANFrame.run(model,raw,dst,width:w,height:h,vit:mode == .vit,compute:compute,url:url,
+                log:{ journal.log("gan.compute",name+" "+$0) }) { done,total in
                 progress("\(title) · блок \(done)/\(total)")
             }
         }
