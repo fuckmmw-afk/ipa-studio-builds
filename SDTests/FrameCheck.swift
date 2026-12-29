@@ -1,6 +1,11 @@
 import Foundation
 @main struct FrameCheck {
     static func main() throws {
+        let neutral = [Float](repeating:0.5,count:64*64*3)
+        var detail = neutral.indices.map { $0%2 == 0 ? Float(0.125) : Float(0.375) }
+        VivoWavelet.fuse(neutral,&detail,64,64)
+        for i in detail.indices { precondition(detail[i] == (i%2 == 0 ? 0.375 : 0.625)) }
+        print("Wavelet color and detail passed")
         let pattern = (0..<(17*11*4)).map { i in UInt8(truncatingIfNeeded:(i*37) ^ (i/3)) }
         var uv = [UInt8](repeating:0,count:pattern.count)
         try MagicCNR.run(pattern,&uv,width:17,height:11)
@@ -46,7 +51,7 @@ import Foundation
             for i in stride(from:3,to:dst.count,by:4) { precondition(dst[i] == 255) }
             if w == 4032 {
                 let offset = profile == .base ? 8161 : 7980
-                _ = try SDFrame.run(src,&dst,inputWidth:w,inputHeight:h,profile:profile,direct:true) { inputs in
+                _ = try SDFrame.run([UInt8](repeating:0,count:src.count),&dst,inputWidth:w,inputHeight:h,profile:profile,direct:true) { inputs in
                     inputs.map { [UInt16](repeating:UInt16(offset),count:$0.count) }
                 }
                 for i in dst.indices { precondition(dst[i] == (i%4 == 3 ? 255 : 0)) }

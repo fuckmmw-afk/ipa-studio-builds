@@ -80,7 +80,10 @@ final class Processor {
             }
         }
         let count = Double(w*h*3)
-        let info = String(format:"%@ %d×%d · %.2f с · %d бл.\nСредняя ΔRGB %.2f/255 · Δ≥4 у %.1f%%",title,w,h,stats.seconds,stats.blocks,Double(total)/count,Double(visible)*100/count)
+        var info = String(format:"%@ %d×%d · %.2f с · %d бл.\nСредняя ΔRGB %.2f/255 · Δ≥4 у %.1f%%",title,w,h,stats.seconds,stats.blocks,Double(total)/count,Double(visible)*100/count)
+        if total == 0 { info += "\nRGB полностью совпадает с оригиналом" }
+        else if Double(total) < count*0.05 { info += "\nИзменения почти незаметны" }
+        journal.log("pixel.count","changed=\(stats.changed) total=\(w*h*3) sum=\(total)")
         journal.log("model.result",info)
         return (info, UIImage(cgImage:cg,scale:1,orientation:orientation))
     }

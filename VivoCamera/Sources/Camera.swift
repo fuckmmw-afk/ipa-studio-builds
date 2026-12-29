@@ -27,7 +27,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
     private var captureDirect = false
     private var captureFast = true
     private var captureMode = VivoMode.vit
-    @Published var mode = VivoMode.vit
+    @Published var mode = VivoMode.high
     @Published var automatic = false
     @Published private(set) var resultMode = VivoMode.vit
     private var skipped = false

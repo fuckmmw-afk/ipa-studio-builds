@@ -128,6 +128,7 @@ enum SDFrame {
             if r<width { edge(r,t,16,row.length,false,true) }
             if b<height { edge(l,b,col.length,16,true,true) }
         }
+        VivoWavelet.fuse(source,&rgb,width,height)
         // iPhone adaptation: lift only the fused correction to the original sampling grid.
         if !direct { for i in rgb.indices { rgb[i] -= source[i] } }
         let outputX = (0..<w).map { Position($0,width,w,direct:direct) }
@@ -203,5 +204,40 @@ enum MagicCNR {
                 dst[p+3] = 255
             }
         }
+    }
+}
+
+// libvivo_magic +0x7c350 and +0x8d9f8. The two decompositions are linear
+// before the final clamp, so filter their difference using two reusable planes.
+enum VivoWavelet {
+    static func low(_ input:[Float], _ output:inout [Float], _ w:Int, _ h:Int, _ r:Int) {
+        let s = w*3
+        for y in 0..<h {
+            let up = (y <= r ? y+r : y-r)*s
+            let down = (y+r >= h-1 ? y-r : y+r)*s
+            let mid = y*s
+            for x in 0..<w {
+                let left = (x < r ? x+r : x-r)*3
+                let right = (x < w-r ? x+r : x-r)*3
+                for c in 0..<3 {
+                    let i = x*3+c
+                    let a = input[up+left+c]+2*input[up+i]+input[up+right+c]
+                    let b = input[mid+left+c]+2*input[mid+i]+input[mid+right+c]
+                    let d = input[down+left+c]+2*input[down+i]+input[down+right+c]
+                    output[mid+i] = (a+2*b+d)*0.0625
+                }
+            }
+        }
+    }
+    static func fuse(_ source:[Float], _ result:inout [Float], _ w:Int, _ h:Int) {
+        precondition(w>33 && h>33 && source.count == w*h*3 && result.count == source.count)
+        var a = [Float](repeating:0,count:source.count)
+        var b = a
+        for i in a.indices { a[i] = source[i]-result[i] }
+        for r in [1,2,4,8,16] {
+            low(a,&b,w,h,r)
+            swap(&a,&b)
+        }
+        for i in a.indices { result[i] = min(1,max(0,result[i]+a[i])) }
     }
 }
