@@ -31,8 +31,8 @@ final class Processor {
         else { throw LocalError("Неожиданный формат " + out) }
         return y
     }
-    private func restore(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation, mode: VivoMode, fast: Bool, progress: (String) -> Void) throws -> (String,UIImage) {
-        let title = mode.rawValue
+    private func restore(_ raw: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ orientation: UIImage.Orientation, mode: VivoMode, direct: Bool, progress: (String) -> Void) throws -> (String,UIImage) {
+        let title = mode.rawValue + (direct ? " · прямой вывод" : "")
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let dest = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
                                   space:space,bitmapInfo:CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue),
@@ -49,7 +49,7 @@ final class Processor {
             let pipeline = try SDPipeline(profile:profile,directory:folder)
             let start = CACurrentMediaTime()
             var completed = 0
-            let changed = try SDFrame.run(raw,dst,inputWidth:w,inputHeight:h,profile:profile) { codes in
+            let changed = try SDFrame.run(raw,dst,inputWidth:w,inputHeight:h,profile:profile,direct:direct) { codes in
                 var previous = CACurrentMediaTime()
                 return try pipeline.runBatch(codes) { stage, values in
                     completed += 1
@@ -81,7 +81,7 @@ final class Processor {
         return (info, UIImage(cgImage:cg,scale:1,orientation:orientation))
     }
 
-    func run(_ photo: UIImage, mode: VivoMode, fast: Bool, progress: (String) -> Void) throws -> (UIImage?,String,UIImage) {
+    func run(_ photo: UIImage, mode: VivoMode, fast: Bool, direct: Bool, progress: (String) -> Void) throws -> (UIImage?,String,UIImage) {
         guard let image = photo.cgImage, image.width >= 640, image.height >= 480 else {
             throw LocalError("Для CNR нужен кадр от 640 × 480")
         }
@@ -94,7 +94,7 @@ final class Processor {
         else { throw LocalError("Недостаточно памяти для кадра") }
         ctx.interpolationQuality = .high
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        let (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,mode:mode,fast:fast,progress:progress)
+        let (diagnostic,feature) = try restore(pixels,w,h,photo.imageOrientation,mode:mode,direct:direct,progress:progress)
         if fast { return (nil,diagnostic,feature) }
         do {
             progress("Vivo CNR…")

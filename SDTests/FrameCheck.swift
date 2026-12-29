@@ -44,6 +44,13 @@ import Foundation
             }
             precondition(count == 4 && changed == 0)
             for i in stride(from:3,to:dst.count,by:4) { precondition(dst[i] == 255) }
+            if w == 4032 {
+                let offset = profile == .base ? 8161 : 7980
+                _ = try SDFrame.run(src,&dst,inputWidth:w,inputHeight:h,profile:profile,direct:true) { inputs in
+                    inputs.map { [UInt16](repeating:UInt16(offset),count:$0.count) }
+                }
+                for i in dst.indices { precondition(dst[i] == (i%4 == 3 ? 255 : 0)) }
+            }
             print("SD frame geometry",profile,count,w*h*3)
             }
         }

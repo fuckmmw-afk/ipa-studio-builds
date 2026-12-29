@@ -7,8 +7,8 @@ enum SDFrame {
     struct Position {
         let start: Int
         let fraction: Float
-        init(_ i: Int, _ src: Int, _ dst: Int) {
-            let f = max(0,min(Float(src-1),(Float(i)+0.5)*Float(src)/Float(dst)-0.5))
+        init(_ i: Int, _ src: Int, _ dst: Int, direct: Bool = false) {
+            let f = direct ? Float(i)*(Float(src)/Float(dst)) : max(0,min(Float(src-1),(Float(i)+0.5)*Float(src)/Float(dst)-0.5))
             start = min(src-2,Int(f))
             fraction = f-Float(start)
         }
@@ -64,7 +64,7 @@ enum SDFrame {
     }
 
     static func run(_ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>,
-                    inputWidth w: Int, inputHeight h: Int, profile: SDProfile,
+                    inputWidth w: Int, inputHeight h: Int, profile: SDProfile, direct: Bool = false,
                     infer: ([[UInt16]]) throws -> [[UInt16]]) throws -> Int {
         guard w >= 2, h >= 2 else { throw GANFrame.Failure.dimensions }
         let source = prepare(src,w,h)
@@ -129,11 +129,11 @@ enum SDFrame {
             if b<height { edge(l,b,col.length,16,true,true) }
         }
         // iPhone adaptation: lift only the fused correction to the original sampling grid.
-        for i in rgb.indices { rgb[i] -= source[i] }
-        let outputX = (0..<w).map { Position($0,width,w) }
+        if !direct { for i in rgb.indices { rgb[i] -= source[i] } }
+        let outputX = (0..<w).map { Position($0,width,w,direct:direct) }
         var changed = 0
         for j in 0..<h {
-            let y = Position(j,height,h)
+            let y = Position(j,height,h,direct:direct)
             for i in 0..<w {
                 let x = outputX[i]
                 let p = (y.start*width+x.start)*3
@@ -141,7 +141,14 @@ enum SDFrame {
                 for c in 0..<3 {
                     let a = rgb[p+c]*(1-x.fraction)+rgb[p+3+c]*x.fraction
                     let b = rgb[p+3*width+c]*(1-x.fraction)+rgb[p+3*width+3+c]*x.fraction
-                    dst[off+c] = UInt8(clamping:Int((Float(src[off+c])+(a*(1-y.fraction)+b*y.fraction)*255).rounded()))
+                    let v = a*(1-y.fraction)+b*y.fraction
+                    if direct {
+                        // clImageResizeRGBF32ConvertRGBU16_Bit, followed by iPhone RGB8 encoding.
+                        let u14 = Int(min(65535,max(0,v*65535))) >> 2
+                        dst[off+c] = UInt8((u14*255+8191)/16383)
+                    } else {
+                        dst[off+c] = UInt8(clamping:Int((Float(src[off+c])+v*255).rounded()))
+                    }
                     if dst[off+c] != src[off+c] { changed += 1 }
                 }
                 dst[off+3] = 255

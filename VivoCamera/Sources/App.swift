@@ -83,6 +83,10 @@ struct CameraScreen: View {
                             Toggle("Сравнить CNR",isOn:Binding(get:{ !cam.fast },set:{ cam.fast = !$0 }))
                             Toggle("Авто по зуму",isOn:$cam.automatic)
                         }.font(.subheadline).disabled(cam.busy)
+                        if cam.automatic || cam.mode.profile != nil {
+                            Toggle("SD без добавления исходных деталей",isOn:$cam.directSD)
+                                .font(.caption).disabled(cam.busy)
+                        }
                         if cam.automatic {
                             Text(cam.autoLabel).font(.caption.monospacedDigit())
                         } else {

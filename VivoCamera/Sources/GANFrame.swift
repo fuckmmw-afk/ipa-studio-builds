@@ -87,7 +87,7 @@ enum GANFrame {
                     let predictions: [MLFeatureProvider]
                     if count == 2 {
                         let batch = MLArrayBatchProvider(array:providers)
-                        if let result = try? model.predictions(from:batch), result.count == count {
+                        if let result = try? model.predictions(from:batch, options:MLPredictionOptions()), result.count == count {
                             predictions = (0..<count).map { result.features(at:$0) }
                         } else {
                             predictions = try providers.map { try model.prediction(from:$0) }
