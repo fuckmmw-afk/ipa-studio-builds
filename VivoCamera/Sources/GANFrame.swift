@@ -47,13 +47,16 @@ enum GANFrame {
         }
     }
     static func run(_ model: MLModel, _ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>,
-                    width: Int, height: Int, vit: Bool = false, progress: (Int,Int) -> Void = { _,_ in }) throws -> (seconds: Double, blocks: Int, changed: Int) {
+                    width: Int, height: Int, vit: Bool = false, paired: Bool = true, progress: (Int,Int) -> Void = { _,_ in }) throws -> (seconds: Double, blocks: Int, changed: Int) {
         let tile = vit ? 288 : 544
         let rows = try axis(height,tile:tile), columns = try axis(width,tile:tile)
-        let input = try MLMultiArray(shape:[1,3,NSNumber(value:tile),NSNumber(value:tile)],dataType:.float32)
-        let x = input.dataPointer.assumingMemoryBound(to:Float.self)
-        let a = input.strides.map { $0.intValue }
-        let features = try MLDictionaryFeatureProvider(dictionary:["rgb":MLFeatureValue(multiArray:input)])
+        let size = paired ? 2 : 1
+        let inputs = try (0..<size).map { _ in
+            try MLMultiArray(shape:[1,3,NSNumber(value:tile),NSNumber(value:tile)],dataType:.float32)
+        }
+        let providers = try inputs.map { input in
+            try MLDictionaryFeatureProvider(dictionary:["rgb":MLFeatureValue(multiArray:input)])
+        }
         var seconds = 0.0, changed = 0, completed = 0
         var pending = [Edge]()
         var carry = [Float]()
@@ -63,55 +66,76 @@ enum GANFrame {
             band.append(contentsOf: repeatElement(Float.zero,count:row.length*width*3))
             var current = pending
             pending.removeAll(keepingCapacity:true)
-            for col in columns {
-                completed += 1
-                progress(completed,rows.count*columns.count)
+            for first in stride(from:0,to:columns.count,by:size) {
                 try autoreleasepool {
-                    for j in 0..<tile {
-                        let base = ((row.start+j)*width+col.start)*4
-                        for i in 0..<tile {
-                            for c in 0..<3 {
-                                x[c*a[1]+j*a[2]+i*a[3]] = Float(src[base+i*4+c])*257
+                    let count = min(size,columns.count-first)
+                    for k in 0..<count {
+                        let col = columns[first+k]
+                        let input = inputs[k]
+                        let x = input.dataPointer.assumingMemoryBound(to:Float.self)
+                        let a = input.strides.map { $0.intValue }
+                        for j in 0..<tile {
+                            let off = ((row.start+j)*width+col.start)*4
+                            for i in 0..<tile {
+                                for c in 0..<3 {
+                                    x[c*a[1]+j*a[2]+i*a[3]] = Float(src[off+i*4+c])*257
+                                }
                             }
                         }
                     }
                     let start = ProcessInfo.processInfo.systemUptime
-                    guard let output = try model.prediction(from:features).featureValue(for:"restored")?.multiArrayValue,
-                          output.dataType == .float32, output.shape.map({$0.intValue}) == [1,3,tile,tile]
-                    else { throw Failure.invalidOutput }
-                    seconds += ProcessInfo.processInfo.systemUptime-start
-                    let b = output.strides.map { $0.intValue }
-                    let y = output.dataPointer.assumingMemoryBound(to:Float.self)
-                    defer { withExtendedLifetime(output) {} }
-                    func sample(_ i: Int, _ j: Int, _ c: Int) throws -> Float {
-                        let q = (j-row.start)*b[2]+(i-col.start)*b[3]
-                        let v = y[q+c*b[1]]
-                        guard v.isFinite && v >= 0 && v <= 65535 else { throw Failure.invalidCode }
-                        let value = vit ? (v-2590)*0.0008246470824815333 : (v-32768)*5.0324284529779106e-05
-                        return min(1,max(0,(value+1)*0.5))
-                    }
-                    let top = row.destination, left = col.destination
-                    let bottom = top+row.length, right = left+col.length
-                    for j in top..<bottom {
-                        for i in left..<right {
-                            let p = ((j-base)*width+i)*3
-                            for c in 0..<3 { band[p+c] = try sample(i,j,c) }
+                    let predictions: [MLFeatureProvider]
+                    if count == 2 {
+                        let batch = MLArrayBatchProvider(array:providers)
+                        if let result = try? model.predictions(from:batch), result.count == count {
+                            predictions = (0..<count).map { result.features(at:$0) }
+                        } else {
+                            predictions = try providers.map { try model.prediction(from:$0) }
                         }
+                    } else {
+                        predictions = [try model.prediction(from:providers[0])]
                     }
-                    func edge(_ x0:Int, _ y0:Int, _ w:Int, _ h:Int, _ horizontal:Bool, _ reverse:Bool) throws -> Edge {
-                        var v = [Float]()
-                        v.reserveCapacity(w*h*3)
-                        for j in y0..<(y0+h) {
-                            for i in x0..<(x0+w) {
-                                for c in 0..<3 { v.append(try sample(i,j,c)) }
+                    seconds += ProcessInfo.processInfo.systemUptime-start
+                    for k in 0..<count {
+                        let col = columns[first+k]
+                        completed += 1
+                        progress(completed,rows.count*columns.count)
+                        guard let output = predictions[k].featureValue(for:"restored")?.multiArrayValue,
+                              output.dataType == .float32, output.shape.map({$0.intValue}) == [1,3,tile,tile]
+                        else { throw Failure.invalidOutput }
+                        let b = output.strides.map { $0.intValue }
+                        let y = output.dataPointer.assumingMemoryBound(to:Float.self)
+                        defer { withExtendedLifetime(output) {} }
+                        func sample(_ i: Int, _ j: Int, _ c: Int) throws -> Float {
+                            let q = (j-row.start)*b[2]+(i-col.start)*b[3]
+                            let v = y[q+c*b[1]]
+                            guard v.isFinite && v >= 0 && v <= 65535 else { throw Failure.invalidCode }
+                            let value = vit ? (v-2590)*0.0008246470824815333 : (v-32768)*5.0324284529779106e-05
+                            return min(1,max(0,(value+1)*0.5))
+                        }
+                        let top = row.destination, left = col.destination
+                        let bottom = top+row.length, right = left+col.length
+                        for j in top..<bottom {
+                            for i in left..<right {
+                                let p = ((j-base)*width+i)*3
+                                for c in 0..<3 { band[p+c] = try sample(i,j,c) }
                             }
                         }
-                        return Edge(x:x0,y:y0,w:w,h:h,horizontal:horizontal,reverse:reverse,values:v)
+                        func edge(_ x0:Int, _ y0:Int, _ w:Int, _ h:Int, _ horizontal:Bool, _ reverse:Bool) throws -> Edge {
+                            var v = [Float]()
+                            v.reserveCapacity(w*h*3)
+                            for j in y0..<(y0+h) {
+                                for i in x0..<(x0+w) {
+                                    for c in 0..<3 { v.append(try sample(i,j,c)) }
+                                }
+                            }
+                            return Edge(x:x0,y:y0,w:w,h:h,horizontal:horizontal,reverse:reverse,values:v)
+                        }
+                        if top > 0 { current.append(try edge(left,top-16,col.length,16,true,false)) }
+                        if left > 0 { current.append(try edge(left-16,top,16,row.length,false,false)) }
+                        if right < width { current.append(try edge(right,top,16,row.length,false,true)) }
+                        if bottom < height { pending.append(try edge(left,bottom,col.length,16,true,true)) }
                     }
-                    if top > 0 { current.append(try edge(left,top-16,col.length,16,true,false)) }
-                    if left > 0 { current.append(try edge(left-16,top,16,row.length,false,false)) }
-                    if right < width { current.append(try edge(right,top,16,row.length,false,true)) }
-                    if bottom < height { pending.append(try edge(left,bottom,col.length,16,true,true)) }
                 }
             }
             for edge in current { edge.apply(&band,width:width,base:base) }

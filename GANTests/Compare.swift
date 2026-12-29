@@ -57,6 +57,10 @@ func test() throws {
     var dst = [UInt8](repeating:0,count:src.count)
     let stats = try GANFrame.run(model,src,&dst,width:width,height:height)
     precondition(stats.blocks == 4)
+    var serial = [UInt8](repeating:0,count:src.count)
+    let baseline = try GANFrame.run(model,src,&serial,width:width,height:height,vit:false,paired:false)
+    precondition(serial == dst)
+    print("GAN serial vs pair",baseline.seconds,stats.seconds)
     for i in stride(from:3,to:dst.count,by:4) { precondition(dst[i] == 255) }
     print("Whole frame",width,height,stats)
     if errors > 0 { exit(1) }
@@ -113,6 +117,10 @@ func vitTest() throws {
     let stats = try GANFrame.run(model,src,&dst,width:w,height:h,vit:true)
     print("ViT frame",stats)
     precondition(stats.blocks == 6)
+    var serial = [UInt8](repeating:0,count:src.count)
+    let baseline = try GANFrame.run(model,src,&serial,width:w,height:h,vit:true,paired:false)
+    precondition(serial == dst)
+    print("GAN serial vs pair",baseline.seconds,stats.seconds)
     for i in stride(from:3,to:dst.count,by:4) { precondition(dst[i] == 255) }
     if errors > 0 { exit(1) }
 }

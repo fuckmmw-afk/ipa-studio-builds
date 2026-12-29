@@ -16,6 +16,7 @@ jobs:
       - run: xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" VivoCamera/Sources/*.swift
       - run: cd SDTests && xcrun swiftc -g main.swift ../VivoCamera/Sources/SDStep.swift -o "$RUNNER_TEMP/codec" && "$RUNNER_TEMP/codec"
       - run: cd SDTests && xcrun swiftc -O -parse-as-library FrameCheck.swift ../VivoCamera/Sources/{GANFrame,SDFrame,SDStep}.swift -o "$RUNNER_TEMP/frame" && "$RUNNER_TEMP/frame"
+      - run: cd SDTests && xcrun swiftc -O -parse-as-library Labels.swift -o "$RUNNER_TEMP/labels" && "$RUNNER_TEMP/labels"
       - name: Run complete SD graphs on synthetic RGB
         run: |
           cd SDTests
