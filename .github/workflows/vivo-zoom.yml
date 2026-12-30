@@ -1,5 +1,6 @@
 name: Vivo Zoom
 on:
+  workflow_dispatch:
   push:
     branches: [zoom-unet]
     paths: ['VivoZoom/**', '.github/workflows/vivo-zoom.yml']
