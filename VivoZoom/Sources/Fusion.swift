@@ -14,6 +14,14 @@ enum Fusion {
         var white: Float = 4095
         var neutral: [Float] = [0.5, 1, 0.6]            // what grey looks like to the sensor
         var noise: (slope: Float, floor: Float)?        // from the camera, for 0...1 before white balance
+        /// The phone describes 12 bits but hands over 14: black 528 of 4095 arrives as 2112 of 16380.
+        /// `dark` and `light` are the darkest and brightest samples. Returns what the levels were multiplied by.
+        mutating func fit(dark: Float, light: Float) -> Float {
+            let b = black.max() ?? 0
+            guard white <= 4096, light > white * 1.02 || (b > 16 && dark > 0.8 * 4 * b) else { return 1 }
+            black = black.map { $0 * 4 }; white *= 4
+            return 4
+        }
     }
     struct Report { var used = 0; var weight = 0.0; var shift = 0.0; var base = 0; var slope: Float = 0; var floor: Float = 0; var fit = 0.0 }
     /// Alignment and choice of the sharpest frame, done once per burst.

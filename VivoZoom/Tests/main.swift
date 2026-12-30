@@ -114,7 +114,9 @@ do {
 }
 
 // RAW burst: a sensor with known colours, noise and hand movement looks at the photo.
-do {
+// The second round is the iPhone at night: levels told for 12 bits, samples in 14, white at 5% of the range.
+for night in [false, true] {
+    let level = night ? 0.053 : 1.0, black = night ? 2112.0 : 528.0, span = night ? 14268.0 : 3567.0, slope = night ? 0.00169 : 0.002, floor = night ? 7e-6 : 2e-5
     let W = 600, H = 448, w0 = 720, h0 = 536
     func light(_ v: UInt8) -> Double { pow(Double(v) / 255, 2.2) }
     func scene(_ x: Double, _ y: Double) -> [Double] {
@@ -133,21 +135,24 @@ do {
         for y in 0..<H { for x in 0..<W {
             let s = scene(450 + (Double(x) + 0.5 - 300 + d.0) * 1.5, 360 + (Double(y) + 0.5 - 224 + d.1) * 1.5)
             let c = y % 2 == 0 ? (x % 2 == 0 ? 0 : 1) : (x % 2 == 0 ? 1 : 2)
-            var v = (0..<3).reduce(0.0) { $0 + mixing[c][$1] * s[$1] } * neutral[c]
-            v += noise() * (0.002 * v + 2e-5).squareRoot()
-            p[y * W + x] = UInt16(max(0, min(4095, v * 3567 + 528.5)))
+            var v = (0..<3).reduce(0.0) { $0 + mixing[c][$1] * s[$1] } * neutral[c] * level
+            v += noise() * (slope * v + floor).squareRoot()
+            p[y * W + x] = UInt16(max(0, min(night ? 16383 : 4095, v * span + black + 0.5)))
         } }
         return Mosaic(width: W, height: H, red: 0, pixels: p)
     }
     var levels = Fusion.Levels()
     levels.neutral = [0.5, 1, 0.6]
+    let sorted = burst[0].pixels.sorted(), times = levels.fit(dark: Float(sorted[sorted.count / 1000]), light: Float(sorted.last!))
+    print("raw night", night, "levels x", times)
+    precondition(times == (night ? 4 : 1) && Double(levels.black[0]) == black)
     let start = Date(), plan = Fusion.plan(burst, levels), aligned = Date()
     precondition(plan.order.count == 8)
     let home = moves[plan.order[0]]
     var worst = 0.0
     for (i, m) in zip(plan.order, plan.maps) { worst = max(worst, abs(Double(m.c) + moves[i].0 - home.0), abs(Double(m.f) + moves[i].1 - home.1)) }
     print("raw base", plan.order[0], "alignment error", worst, "seconds", aligned.timeIntervalSince(start))
-    precondition(worst < 0.15)
+    precondition(worst < (night ? 0.4 : 0.15))
     // Apple's development would be that of the base frame.
     func shown(_ v: Double) -> Float { Float(min(1, 1.08 * pow(v, 1 / 2.4))) }
     var linear = [Float](repeating: 1, count: w0 * h0 * 4), toned = linear
@@ -192,6 +197,15 @@ for (tw, th) in [(900, 720), (416, 312), (400, 296)] {
     Quick.anchor(src, &off, width: tw, height: th, sigma: 0.8)
     var s = 0
     for i in stride(from: 0, to: off.count, by: 4) { s += abs(Int(off[i]) - Int(big[i])) }
+    // A scrambled patch gives way to the camera, the rest stays.
+    var odd = big
+    for y in 400..<560 { for x in 400..<560 { for c in 0..<3 { odd[(y * tw * 4 + x) * 4 + c] = (x / 12 + y / 12) % 2 == 0 ? 20 : 230 } } }
+    let trust = Quick.trust(src, odd, width: tw, height: th, tolerance: 6), back = Quick.restore(src, &odd, width: tw, height: th, trust: trust)
+    var inside = 0, outside = 0
+    for y in 440..<520 { for x in 440..<520 { inside += abs(Int(odd[(y * tw * 4 + x) * 4]) - Int(big[(y * tw * 4 + x) * 4])) } }
+    for y in 700..<780 { for x in 700..<780 { outside += abs(Int(odd[(y * tw * 4 + x) * 4]) - Int(big[(y * tw * 4 + x) * 4])) } }
+    print("letters", back, "inside", Double(inside) / 6400, "outside", Double(outside) / 6400)
+    precondition(Double(inside) / 6400 < 15 && Double(outside) / 6400 < 1)
     print("anchor left", Double(s) / Double(off.count / 4))
     precondition(Double(s) / Double(off.count / 4) < 1.5)
 }
@@ -236,6 +250,24 @@ do {
         print("stack", i, "used", used, "ms", Int(ms), "rms", spread[i])
     }
     precondition(spread[7] < 0.6 * spread[0])
+    // A sudden jump must not leave the old picture shining through, a known movement must be used.
+    func view(_ x0: Int, _ y0: Int) -> [UInt8] {
+        (0..<416 * 312 * 4).map { i in i % 4 == 3 ? 255 : UInt8(min(255, max(0, Int(photo[((i / 4 / 416 + y0) * w + i / 4 % 416 + x0) * 4 + i % 4]) + Int.random(in: -16...16)))) }
+    }
+    func rms(_ p: [UInt8], _ x0: Int, _ y0: Int) -> Double {
+        var s = 0.0
+        for y in 30..<280 { for x in 30..<380 { let d = Double(p[(y * 416 + x) * 4]) - Double(photo[((y + y0) * w + x + x0) * 4]); s += d * d } }
+        return (s / 87500).squareRoot()
+    }
+    let jump = Stack(width: 416, height: 312, depth: 6)
+    _ = jump.add(view(20, 20)); _ = jump.add(view(24, 21))
+    let (far, n1) = jump.add(view(420, 330)), (next, n2) = jump.add(view(360, 330), hint: Burst.Affine(c: -58, f: 1))
+    print("stack jump", n1, rms(far, 420, 330), "hint", n2, rms(next, 360, 330))
+    precondition(n1 == 1 && rms(far, 420, 330) < 1.1 * spread[0] && n2 == 2 && rms(next, 360, 330) < 0.9 * spread[0])
+    let a = Burst.pyramid(view(100, 100).withUnsafeBufferPointer { Burst.Gray(rgba: $0.baseAddress!, 416, 312) }), b = Burst.pyramid(view(112, 95).withUnsafeBufferPointer { Burst.Gray(rgba: $0.baseAddress!, 416, 312) })
+    let start = Date(), m = Burst.align(a, b, reach: 12)
+    print("follow ms", Date().timeIntervalSince(start) * 1000, m.map { "\($0.c) \($0.f) score \(Burst.score(a, b, $0))" } ?? "lost")
+    precondition(m != nil && abs(m!.c + 12) < 0.5 && abs(m!.f - 5) < 0.5 && Burst.score(a, b, m!) > 0.75)
 }
 
 // Diffusion stage, one tile against the PyTorch reference.

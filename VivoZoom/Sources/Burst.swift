@@ -83,28 +83,28 @@ enum Burst {
 
     /// Whole-image shift at the coarsest level by normalised correlation.
     private static func coarse(_ r: Gray, _ f: Gray, _ limit: Int) -> (Int, Int, Double) {
-        let reach = min(limit, max(r.w, r.h) / 5)
-        var best = (0, 0, -1.0)
-        for dy in -reach...reach { for dx in -reach...reach {
-            var rf: Float = 0, rr: Float = 0, ff: Float = 0
-            for y in max(0, -dy)..<min(r.h, f.h - dy) {
-                for x in max(0, -dx)..<min(r.w, f.w - dx) {
-                    let p = r.p[y * r.w + x], q = f.p[(y + dy) * f.w + x + dx]
-                    rf += p * q; rr += p * p; ff += q * q
-                }
-            }
-            let s = Double(rf / (rr * ff).squareRoot().clamped(1e-6))
-            if s > best.2 { best = (dx, dy, s) }
-        } }
-        return best
+        var x: Int32 = 0, y: Int32 = 0, score: Float = 0
+        MatchShift(r.p, Int32(r.w), Int32(r.h), f.p, Int32(f.w), Int32(f.h), Int32(min(limit, max(r.w, r.h) / 5)), &x, &y, &score)
+        return (Int(x), Int(y), Double(score))
+    }
+    /// How alike two frames are once aligned, judged on the coarsest level: 1 = the same.
+    static func score(_ r: [Gray], _ f: [Gray], _ m: Affine) -> Double {
+        guard let a = r.last, let b = f.last, a.w == b.w, a.h == b.h else { return 0 }
+        let k = Double(a.w) / Double(r[0].w)
+        return Double(MatchScore(a.p, b.p, Int32(a.w), Int32(a.h), FuseMap(a: Float(m.a), b: Float(m.b), c: Float(m.c * k), d: Float(m.d), e: Float(m.e), f: Float(m.f * k))))
     }
 
-    static func align(_ r: [Gray], _ f: [Gray], reach limit: Int = .max) -> Affine? {
+    /// `near`: the movement when it is roughly known already.
+    static func align(_ r: [Gray], _ f: [Gray], reach limit: Int = .max, near: Affine? = nil) -> Affine? {
         let top = r.count - 1
-        let start = coarse(r[top], f[top], limit)
-        guard start.2 > 0.2 else { return nil }
         var m = Affine()
-        m.c = Double(start.0); m.f = Double(start.1)
+        if let near {
+            m = near; m.c /= Double(1 << top); m.f /= Double(1 << top)
+        } else {
+            let start = coarse(r[top], f[top], limit)
+            guard start.2 > 0.2 else { return nil }
+            m.c = Double(start.0); m.f = Double(start.1)
+        }
         for level in stride(from: top, through: 0, by: -1) {
             if level < top { m.c *= 2; m.f *= 2 }
             let R = r[level], F = f[level]
@@ -123,16 +123,8 @@ enum Burst {
                     var energy: Float = 0
                     for y in -half..<half { for x in -half..<half { let p = rp[(y0 + y) * R.w + x0 + x]; energy += p * p } }
                     var low = Float.infinity, at = 0
-                    for k in 0..<49 {
-                        let dx = k % 7 - 3, dy = k / 7 - 3
-                        var s: Float = 0
-                        for y in -half..<half {
-                            let a = (y0 + y) * R.w + x0, b = (gy + dy + y) * F.w + gx + dx
-                            for x in -half..<half { let q = rp[a + x] - fp[b + x]; s += q * q }
-                        }
-                        cost[k] = s
-                        if s < low { low = s; at = k }
-                    }
+                    MatchCosts(rp.baseAddress! + y0 * R.w + x0, Int32(R.w), fp.baseAddress! + gy * F.w + gx, Int32(F.w), Int32(half), &cost)
+                    for k in 0..<49 where cost[k] < low { low = cost[k]; at = k }
                     let kx = at % 7, ky = at / 7
                     // A match on the border of the search is not a match.
                     guard kx > 0, kx < 6, ky > 0, ky < 6 else { continue }

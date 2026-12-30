@@ -20,6 +20,8 @@ struct Tuning: Equatable {
     var crisp = 1.0
     /// 0: the model may redraw anything, 2: only what the camera could not resolve.
     var fidelity = 2
+    /// Small letters stay as the camera saw them: 0 off, 1 usual, 2 strict.
+    var letters = 1
 }
 
 /// One camera frame, RGBA8 in Display P3.
@@ -180,10 +182,14 @@ final class Enhancer {
         let start = CACurrentMediaTime()
         var big = try pass(first, input, space, gpu: t.gpu) { progress($0 * 0.7) }
         let sigma: Double = t.fidelity == 2 ? 0.8 : (t.fidelity == 1 ? 2 : 0)
-        var fixed = 0.0
-        if sigma > 0, let a = input.data?.assumingMemoryBound(to: UInt8.self), let b = big.data?.assumingMemoryBound(to: UInt8.self) {
-            fixed = Quick.anchor(a, b, width: input.width, height: input.height, sigma: sigma)
+        var fixed = 0.0, saved = 0.0
+        func plain(_ small: CGContext, _ large: CGContext, _ also: (UnsafePointer<UInt8>, UnsafeMutablePointer<UInt8>) -> Void) {
+            guard let a = small.data?.assumingMemoryBound(to: UInt8.self), let b = large.data?.assumingMemoryBound(to: UInt8.self) else { return }
+            let trust = t.letters > 0 ? Quick.trust(a, b, width: small.width, height: small.height, tolerance: t.letters == 2 ? 4 : 6) : nil
+            also(a, b)
+            if let trust { saved = max(saved, Quick.restore(a, b, width: small.width, height: small.height, trust: trust)) }
         }
+        plain(input, big) { a, b in if sigma > 0 { fixed = Quick.anchor(a, b, width: input.width, height: input.height, sigma: sigma) } }
         let middle = CACurrentMediaTime()
         var note = String(format: "%@ %dx%d %.2f с anchor=%.2f", first, input.width, input.height, middle - start, fixed)
         // At long zoom one pass does not fill 12 Mp: the second one keeps the edges sharp.
@@ -192,8 +198,10 @@ final class Enhancer {
             let again = try Self.context(Int(r.width), Int(r.height), space)
             again.draw(half, in: r)
             big = try pass("LiveSmall", again, space, gpu: t.gpu) { progress(0.7 + $0 * 0.25) }
+            plain(again, big) { _, _ in }
             note += String(format: ", второй проход %dx%d %.2f с", again.width, again.height, CACurrentMediaTime() - middle)
         }
+        note += String(format: ", надписи %.0f%%", saved * 100)
         guard let drawn = big.makeImage() else { throw Message("Не удалось собрать результат") }
         r = size(Double(out) / max(W, H))
         let final = try Self.context(Int(r.width), Int(r.height), space)
@@ -291,9 +299,15 @@ final class Enhancer {
         let longest = shot.raw == nil ? max(image.width, image.height) : 4032
         if let raw = shot.raw {
             let long = Int(min(Double(longest) / max(1, shot.digitalZoom) * 0.75, 1700)) / 8 * 8
-            let (f, n) = try raw.picture(long: max(416, long), single: !tuning.burst, sharpen: tuning.crisp)
-            guard let p = Self.picture(f)?.cgImage else { throw Message("Не удалось собрать сырые кадры") }
-            picture = p; frames = n
+            do {
+                let (f, n) = try raw.picture(long: max(416, long), single: !tuning.burst, sharpen: tuning.crisp)
+                guard let p = Self.picture(f)?.cgImage else { throw Message("Не удалось собрать сырые кадры") }
+                picture = p; frames = n
+            } catch {
+                // The photo inside the shot is one frame developed by Apple: plainer, but never broken.
+                journal.error("raw", error)
+                frames = 1
+            }
             try check()
         } else if tuning.burst, let m = try merged(image, shot, space) { picture = m.0; frames = m.1 }
         if tuning.fast {
@@ -304,7 +318,7 @@ final class Enhancer {
             let seconds = CACurrentMediaTime() - begin
             journal.log("fast.done", String(format: "in=%dx%d digital=%.2f real=%.0f frames=%d look=%d fidelity=%d total=%.2f с: %@", image.width, image.height, shot.digitalZoom, real, frames, tuning.look, tuning.fidelity, seconds, note))
             return Enhanced(before: UIImage(cgImage: image, scale: 1, orientation: orientation), after: UIImage(cgImage: result, scale: 1, orientation: orientation), data: file,
-                            info: String(format: "%@ · %d×%d · %.1f с\nКадров сложено: %d%@. Быстрая сеть", shot.title, result.width, result.height, seconds, frames, shot.raw == nil ? "" : " (RAW)"))
+                            info: String(format: "%@ · %d×%d · %.1f с\nКадров сложено: %d%@. Быстрая сеть", shot.title, result.width, result.height, seconds, frames, shot.raw == nil ? "" : (frames > 1 || !tuning.burst ? " (RAW)" : " (RAW не сложился)")))
         }
         let inventing = tuning.invent > 0
         // How many real pixels the long side holds.

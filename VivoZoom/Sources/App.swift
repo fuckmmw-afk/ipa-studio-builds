@@ -35,6 +35,7 @@ struct RootView: View {
     @AppStorage("gpu") private var gpu = false
     @AppStorage("burst") private var burst = 12
     @AppStorage("fidelity") private var fidelity = 2
+    @AppStorage("letters") private var letters = 1
     @AppStorage("fast") private var fast = true
     @AppStorage("look") private var look = 0
     @AppStorage("early") private var early = true
@@ -120,7 +121,7 @@ struct RootView: View {
         }
         .statusBarHidden()
         .fullScreenCover(isPresented: Binding(get: { shot != nil }, set: { if !$0 { shot = nil } }), onDismiss: { camera.start() }) {
-            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu, fast: fast, look: look, burst: burst > 0 || shot.raw != nil, crisp: rawCrisp, fidelity: fidelity), autosave: autosave) }
+            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu, fast: fast, look: look, burst: burst > 0 || shot.raw != nil, crisp: rawCrisp, fidelity: fidelity, letters: letters), autosave: autosave) }
         }
         .sheet(isPresented: $settings) { SettingsView() }
         .fullScreenCover(isPresented: $raw, onDismiss: { takes = []; camera.start() }) { ProbeView(takes: takes) }
@@ -214,6 +215,13 @@ struct FastControls: View {
     }
 }
 
+struct LettersPicker: View {
+    @Binding var letters: Int
+    var body: some View {
+        Picker("Беречь надписи", selection: $letters) { Text("Выкл").tag(0); Text("Норма").tag(1); Text("Сильно").tag(2) }
+    }
+}
+
 struct FidelityPicker: View {
     @Binding var fidelity: Int
     var body: some View {
@@ -291,6 +299,7 @@ struct ReviewView: View {
             if tuning.fast { FastControls(look: $tuning.look, amount: $tuning.inventAmount).disabled(busy) }
             else { InventControls(invent: $tuning.invent, amount: $tuning.inventAmount).disabled(busy) }
             FidelityPicker(fidelity: $tuning.fidelity).disabled(busy || (!tuning.fast && tuning.invent == 0))
+            if tuning.fast { HStack { Text("Беречь надписи").font(.footnote); Spacer(); LettersPicker(letters: $tuning.letters).labelsHidden() }.disabled(busy) }
             if let r = shot.raw { Toggle("Складывать RAW (\(r.mosaics.count))", isOn: $tuning.burst).font(.footnote).disabled(busy) }
             if !shot.frames.isEmpty { Toggle("Серия кадров (\(shot.frames.count))", isOn: $tuning.burst).font(.footnote).disabled(busy) }
             if !tuning.fast { TuningControls(soften: $tuning.soften, amount: $tuning.amount).disabled(busy) }
@@ -415,6 +424,7 @@ struct SettingsView: View {
     @AppStorage("gpu") private var gpu = false
     @AppStorage("burst") private var burst = 12
     @AppStorage("fidelity") private var fidelity = 2
+    @AppStorage("letters") private var letters = 1
     @AppStorage("fast") private var fast = true
     @AppStorage("look") private var look = 0
     @AppStorage("early") private var early = true
@@ -436,7 +446,8 @@ struct SettingsView: View {
                 } header: { Text("Серия без RAW") } footer: { Text("Работает, когда RAW выключен или не получился. На зуме больше 8× камера снимает серию и складывает её в один кадр: уходит шум, проступает настоящая фактура. Чем больше кадров, тем чище, но дольше держать телефон ровно. «Кадры заранее»: серия копится, пока ты целишься, и снимок делается сразу.") }
                 Section {
                     FidelityPicker(fidelity: $fidelity)
-                } header: { Text("Верность камере") } footer: { Text("«Как в жизни»: нейросеть добавляет только то, что мельче разрешения камеры, надписи и номера не трогает. «Фантазия»: рисует смелее, но может исказить буквы и сделать картинку пластиковой.") }
+                    LettersPicker(letters: $letters)
+                } header: { Text("Верность камере") } footer: { Text("«Как в жизни»: нейросеть добавляет только то, что мельче разрешения камеры, надписи и номера не трогает. «Фантазия»: рисует смелее, но может исказить буквы и сделать картинку пластиковой. «Беречь надписи»: мелкие буквы, которые нейросеть превращает в кашу, остаются такими, как их увидела камера.") }
                 Section {
                     Toggle("Улучшать зум", isOn: $enabled)
                     EnginePicker(fast: $fast)

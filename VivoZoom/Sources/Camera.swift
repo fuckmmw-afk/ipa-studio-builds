@@ -189,6 +189,21 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
                        toBitmap: p, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
                        format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
     }
+    /// Brightness only, straight from the camera's buffer: a fraction of the cost of a colour picture.
+    private func light(_ pixels: CVPixelBuffer, _ w: Int, _ h: Int) -> Burst.Gray {
+        let kind = CVPixelBufferGetPixelFormatType(pixels), W = CVPixelBufferGetWidth(pixels), H = CVPixelBufferGetHeight(pixels)
+        guard kind == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange || kind == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, W >= w, H >= h,
+              CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else {
+            var data = [UInt8](repeating: 0, count: w * h * 4)
+            data.withUnsafeMutableBytes { render(pixels, w, h, $0.baseAddress!) }
+            return data.withUnsafeBufferPointer { Burst.Gray(rgba: $0.baseAddress!, w, h) }
+        }
+        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        var g = Burst.Gray(w, h)
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(pixels, 0) else { return g }
+        LightReduce(base.assumingMemoryBound(to: UInt8.self), Int32(W), Int32(H), Int32(CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)), &g.p, Int32(w), Int32(h))
+        return g
+    }
     private func frame(_ pixels: CVPixelBuffer, side: Int) -> Frame {
         let W = CVPixelBufferGetWidth(pixels), H = CVPixelBufferGetHeight(pixels), k = min(1, Double(side) / Double(max(W, H)))
         let w = Int((Double(W) * k).rounded()), h = Int((Double(H) * k).rounded())
@@ -211,10 +226,11 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
             // 15 per second are enough, more only warms the phone.
             if aim.count > 0, aim.digital > aim.native * 1.15, now - ringAt > (aim.count > 1 ? 0.06 : 0.2) {
                 ringAt = now
-                ring.append(frame(pixels, side: Self.side(aim.digital, aim.native)))
+                // A single one only covers the screen while RAW is shot.
+                ring.append(frame(pixels, side: aim.count > 1 ? Self.side(aim.digital, aim.native) : 1200))
                 if ring.count > aim.count { ring.removeFirst(ring.count - aim.count) }
             }
-            live.follow(now) { w, h, p in render(pixels, w, h, p) }
+            live.follow(now) { w, h in light(pixels, w, h) }
             if let (w, h) = live.wants(real: 4032 * aim.native / aim.digital) {
                 let W = CVPixelBufferGetWidth(pixels), H = CVPixelBufferGetHeight(pixels)
                 guard abs(Double(W) / Double(H) - 4.0 / 3) < 0.02 else { return }

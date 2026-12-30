@@ -252,3 +252,118 @@ void FuseSharpen(float *rgb, int w, int h, float amount, float slope, float floo
     }
     free(g); free(l); free(d); free(t);
 }
+
+// MARK: matching and merging for the viewfinder
+
+void MatchShift(const float *r, int rw, int rh, const float *f, int fw, int fh, int reach, int *bx, int *by, float *score) {
+    *bx = *by = 0; *score = -1;
+    for (int dy = -reach; dy <= reach; dy++) for (int dx = -reach; dx <= reach; dx++) {
+        int x0 = dx < 0 ? -dx : 0, x1 = rw < fw - dx ? rw : fw - dx, y0 = dy < 0 ? -dy : 0, y1 = rh < fh - dy ? rh : fh - dy;
+        float rf = 0, rr = 0, ff = 0;
+        for (int y = y0; y < y1; y++) {
+            const float *p = r + y * rw, *q = f + (y + dy) * fw + dx;
+            for (int x = x0; x < x1; x++) { rf += p[x] * q[x]; rr += p[x] * p[x]; ff += q[x] * q[x]; }
+        }
+        float s = rf / sqrtf(fmaxf(rr * ff, 1e-12f));
+        if (s > *score) { *score = s; *bx = dx; *by = dy; }
+    }
+}
+void MatchCosts(const float *r, int rw, const float *f, int fw, int half, float *cost) {
+    for (int k = 0; k < 49; k++) {
+        float s = 0;
+        for (int y = -half; y < half; y++) {
+            const float *p = r + y * rw - half, *q = f + (y + k / 7 - 3) * fw + k % 7 - 3 - half;
+            for (int x = 0; x < 2 * half; x++) { float d = p[x] - q[x]; s += d * d; }
+        }
+        cost[k] = s;
+    }
+}
+float MatchScore(const float *r, const float *f, int w, int h, FuseMap m) {
+    float cx = w * 0.5f, cy = h * 0.5f, rf = 0, rr = 0, ff = 0;
+    int n = 0;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        float u = m.a * (x - cx) + m.b * (y - cy) + m.c + cx, v = m.d * (x - cx) + m.e * (y - cy) + m.f + cy;
+        if (!(u >= 0 && v >= 0 && u < w - 1.001f && v < h - 1.001f)) continue;
+        int ix = (int)u, iy = (int)v; float a = u - ix, b = v - iy; const float *q = f + iy * w + ix;
+        float s = (q[0] * (1 - a) + q[1] * a) * (1 - b) + (q[w] * (1 - a) + q[w + 1] * a) * b, p = r[y * w + x];
+        rf += p * s; rr += p * p; ff += s * s; n++;
+    }
+    return n < w * h / 4 ? 0 : rf / sqrtf(fmaxf(rr * ff, 1e-12f));
+}
+static inline void cubic4(float t, float *w) {
+    float t2 = t * t, t3 = t2 * t;
+    w[0] = -0.5f * t3 + t2 - 0.5f * t; w[1] = 1.5f * t3 - 2.5f * t2 + 1; w[2] = -1.5f * t3 + 2 * t2 + 0.5f * t; w[3] = 0.5f * t3 - 0.5f * t2;
+}
+float StackPart(const uint8_t *now, const uint8_t *old, int w, int h, FuseMap m, float *out) {
+    size_t n = (size_t)w * h;
+    float *diff = malloc(sizeof(float) * n), *tmp = malloc(sizeof(float) * n), cx = w * 0.5f, cy = h * 0.5f;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        size_t i = (size_t)y * w + x;
+        float u = m.a * (x - cx) + m.b * (y - cy) + m.c + cx, v = m.d * (x - cx) + m.e * (y - cy) + m.f + cy, *o = out + i * 4;
+        if (!(u >= 1 && v >= 1 && u < w - 2 && v < h - 2)) { o[0] = o[1] = o[2] = o[3] = 0; diff[i] = 0; continue; }
+        int ix = (int)u, iy = (int)v; float wx[4], wy[4], c[4] = { 0 };
+        cubic4(u - ix, wx); cubic4(v - iy, wy);
+        const uint8_t *s = old + ((size_t)(iy - 1) * w + ix - 1) * 4;
+        for (int j = 0; j < 4; j++) {
+            float row[4] = { 0 };
+            for (int k = 0; k < 4; k++) for (int q = 0; q < 4; q++) row[q] += wx[k] * s[((size_t)j * w + k) * 4 + q];
+            for (int q = 0; q < 4; q++) c[q] += wy[j] * row[q];
+        }
+        o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; o[3] = 1;
+        diff[i] = 0.3f * (c[0] - now[i * 4]) + 0.59f * (c[1] - now[i * 4 + 1]) + 0.11f * (c[2] - now[i * 4 + 2]);
+    }
+    // 5x5 mean: noise shrinks, a displaced edge does not.
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        float s = 0; const float *p = diff + (size_t)y * w;
+        if (x >= 2 && x < w - 2) s = p[x - 2] + p[x - 1] + p[x] + p[x + 1] + p[x + 2]; else for (int k = -2; k <= 2; k++) s += p[clampi(x + k, 0, w - 1)];
+        tmp[(size_t)y * w + x] = s * 0.2f;
+    }
+    for (int y = 0; y < h; y++) {
+        const float *a = tmp + (size_t)clampi(y - 2, 0, h - 1) * w, *b = tmp + (size_t)clampi(y - 1, 0, h - 1) * w, *c = tmp + (size_t)y * w,
+                    *d = tmp + (size_t)clampi(y + 1, 0, h - 1) * w, *e = tmp + (size_t)clampi(y + 2, 0, h - 1) * w;
+        for (int x = 0; x < w; x++) diff[(size_t)y * w + x] = fabsf(a[x] + b[x] + c[x] + d[x] + e[x]) * 0.2f;
+    }
+    // Noise is read off the quiet third. The median grows with a bad match and would let its ghosts through.
+    size_t some = 0;
+    for (size_t i = 0; i < n; i += 31) if (out[i * 4 + 3] > 0) tmp[some++] = diff[i];
+    float mean = 0;
+    if (some > 50) {
+        qsort(tmp, some, sizeof(float), byValue);
+        float usual = clampf(tmp[some * 3 / 10] * 1.75f, 0.8f, 3);
+        for (size_t i = 0; i < n; i++) {
+            float *o = out + i * 4, t = o[3] * clampf((4.5f - diff[i] / usual) * 0.5f, 0, 1);
+            o[0] *= t; o[1] *= t; o[2] *= t; o[3] = t; mean += t;
+        }
+    } else memset(out, 0, sizeof(float) * n * 4);
+    free(diff); free(tmp);
+    return mean / n;
+}
+void PlainRows(const float *base, const float *trust, int w, int h, int from, int to, uint8_t *big) {
+    int W = w * 4;
+    for (int y = from; y < to; y++) {
+        float v = (y + 0.5f) * 0.25f - 0.5f, wy[4]; int iy = (int)floorf(v); cubic4(v - iy, wy); float b = v - iy;
+        const float *rows[4]; for (int j = 0; j < 4; j++) rows[j] = base + (size_t)clampi(iy + j - 1, 0, h - 1) * w * 3;
+        const float *t0 = trust + (size_t)clampi(iy, 0, h - 1) * w, *t1 = trust + (size_t)clampi(iy + 1, 0, h - 1) * w;
+        for (int x = 0; x < W; x++) {
+            float u = (x + 0.5f) * 0.25f - 0.5f; int ix = (int)floorf(u), l = clampi(ix, 0, w - 1), r = clampi(ix + 1, 0, w - 1); float a = u - ix;
+            float t = (t0[l] * (1 - a) + t0[r] * a) * (1 - b) + (t1[l] * (1 - a) + t1[r] * a) * b;
+            if (t > 0.98f) continue;
+            float wx[4], c[3] = { 0 }; cubic4(a, wx);
+            for (int j = 0; j < 4; j++) for (int k = 0; k < 4; k++) { const float *p = rows[j] + clampi(ix + k - 1, 0, w - 1) * 3; float g = wy[j] * wx[k]; c[0] += g * p[0]; c[1] += g * p[1]; c[2] += g * p[2]; }
+            uint8_t *o = big + ((size_t)y * W + x) * 4;
+            for (int q = 0; q < 3; q++) o[q] = (uint8_t)(clampf(c[q] + t * (o[q] - c[q]), 0, 255) + 0.5f);
+        }
+    }
+}
+void LightReduce(const uint8_t *s, int sw, int sh, int stride, float *out, int w, int h) {
+    int x4[4096], n = w * 4 > 4096 ? 4096 : w * 4;
+    for (int i = 0; i < n; i++) x4[i] = clampi((int)((i + 0.5f) * sw / (w * 4)), 0, sw - 1);
+    for (int y = 0; y < h; y++) {
+        float *o = out + (size_t)y * w;
+        for (int x = 0; x < w; x++) o[x] = 0;
+        for (int j = 0; j < 4; j++) {
+            const uint8_t *p = s + (size_t)clampi((int)((y * 4 + j + 0.5f) * sh / (h * 4)), 0, sh - 1) * stride;
+            for (int x = 0; x < w && x * 4 + 3 < n; x++) o[x] += (p[x4[x * 4]] + p[x4[x * 4 + 1]] + p[x4[x * 4 + 2]] + p[x4[x * 4 + 3]]) * 0.0625f;
+        }
+    }
+}

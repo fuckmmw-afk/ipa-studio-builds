@@ -31,6 +31,7 @@ final class Live: ObservableObject {
     private var failed = false
     // Touched only on `queue`.
     private var stack: Stack?
+    private var fed: Place?         // where the camera looked for the last merged frame
     // Touched only on `netQueue`.
     private var models: [Bool: MLModel] = [:]
     private var gpu = false
@@ -46,7 +47,7 @@ final class Live: ObservableObject {
         lock.unlock()
         if !on { view.clear(); if rate != 0 { rate = 0 }; if screen != 0 { screen = 0 } }
         if changed {
-            queue.async { self.stack = nil }
+            queue.async { self.stack = nil; self.fed = nil }
             netQueue.async { self.since = CACurrentMediaTime(); self.shown = 0; self.used = 0; self.spent = (0, 0, 0) }
         }
     }
@@ -67,7 +68,11 @@ final class Live: ObservableObject {
         queue.async {
             let a = CACurrentMediaTime()
             if self.stack == nil || self.stack!.w != w || self.stack!.depth != max(1, t.depth) { self.stack = Stack(width: w, height: h, depth: t.depth) }
-            let (merged, count) = self.stack!.add(data), took = CACurrentMediaTime() - a
+            // The movement since the last merged frame is known from following every frame in between.
+            var hint: Burst.Affine?
+            if t.smooth, let f = self.fed, f.epoch == place.epoch { hint = f.map.inverse.after(place.map); hint!.c *= Double(w); hint!.f *= Double(w) }
+            self.fed = place
+            let (merged, count) = self.stack!.add(data, hint: hint), took = CACurrentMediaTime() - a
             self.lock.lock(); self.busy = false; self.waiting += 1; self.lock.unlock()
             self.netQueue.async {
                 autoreleasepool { self.work(merged, count, took, w, h, t, mine, place) }
@@ -77,17 +82,14 @@ final class Live: ObservableObject {
     }
     struct Place { var map = Burst.Affine(); var epoch = 0 }
     /// Every camera frame, on the frame queue: measures how the view moved, so the last picture can move along with it.
-    func follow(_ now: Double, _ render: (Int, Int, UnsafeMutableRawPointer) -> Void) {
+    func follow(_ now: Double, _ light: (Int, Int) -> Burst.Gray) {
         lock.lock()
         let on = active && tuning.smooth && !failed, mine = generation
         lock.unlock()
         guard on, ProcessInfo.processInfo.thermalState.rawValue < 2 || now - seenAt > 0.055 else { if !on { seen = nil }; return }
-        let w = 320, h = 240, start = CACurrentMediaTime()
-        var data = [UInt8](repeating: 0, count: w * h * 4)
-        data.withUnsafeMutableBytes { render(w, h, $0.baseAddress!) }
-        let next = Burst.pyramid(data.withUnsafeBufferPointer { Burst.Gray(rgba: $0.baseAddress!, w, h) })
+        let w = 320, h = 240, start = CACurrentMediaTime(), next = Burst.pyramid(light(w, h))
         // A new zoom is a new scene.
-        let step = seenIn == mine && now - seenAt < 0.5 ? seen.flatMap { Burst.align(next, $0, reach: 16) } : nil
+        let step = seenIn == mine && now - seenAt < 0.5 ? seen.flatMap { old in Burst.align(next, old, reach: 12).flatMap { Burst.score(next, old, $0) > 0.6 ? $0 : nil } } : nil
         seen = next; seenAt = now; seenIn = mine
         lock.lock()
         if var m = step { m.c /= Double(w); m.f /= Double(w); path.map = path.map.after(m) } else { path = Place(epoch: path.epoch + 1) }

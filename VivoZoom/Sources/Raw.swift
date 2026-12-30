@@ -65,6 +65,8 @@ final class RawBurst {
         let (bytes, off) = Fusion.grade(merged, linear: look!.linear, toned: look!.toned, width: w, height: h)
         journal.log("raw.merged", String(format: "%d/%d weight=%.1f shift=%.0f base=%d noise=%.5f/%.6f gap=%.1f %dx%d scale=%.2f sharpen=%.1f align=%.2f look=%.2f merge=%.2f grade=%.2f с",
                                          r.used, mosaics.count, r.weight, r.shift, r.base, r.slope, r.floor, off, w, h, scale, sharpen, ready - begin, shown - ready, joined - shown, CACurrentMediaTime() - joined))
+        // Far from Apple's picture of the same scene means the sensor data was misread: better the usual photo.
+        guard off < 20 else { throw Message(String(format: "RAW: цвета не сошлись (%.0f)", off)) }
         return (Frame(width: w, height: h, data: Data(bytes)), Int(r.weight.rounded()))
     }
     /// What the phone would give from one frame, for "До".
@@ -130,9 +132,10 @@ private final class RawGrab: NSObject, AVCapturePhotoCaptureDelegate {
         if let w = white.first, w > 100 { l.white = w } else { l.white = light > 4095 ? 16383 : 4095 }
         if black.count >= 4 { l.black = Array(black.prefix(4)) } else if let b = black.first { l.black = [b, b, b, b] } else { l.black = [Float](repeating: min(dark, l.white / 7), count: 4) }
         if neutral.count >= 3, neutral.prefix(3).allSatisfy({ $0 > 0.05 && $0 <= 2 }) { l.neutral = Array(neutral.prefix(3)) }
+        let times = l.fit(dark: dark, light: light)
         // Pairs per colour or one for all; green is the reference.
         if noise.count >= 6 { l.noise = (noise[2], noise[3]) } else if noise.count >= 2 { l.noise = (noise[0], noise[1]) }
-        journal.log("raw.levels", String(format: "black=%@ white=%.0f neutral=%@ noise=%@ red=%d data=%.0f...%.0f", black.map { "\($0)" }.joined(separator: ","), l.white, neutral.map { "\($0)" }.joined(separator: ","),
+        journal.log("raw.levels", String(format: "x%.0f black=%@ white=%.0f neutral=%@ noise=%@ red=%d data=%.0f...%.0f", times, black.map { "\($0)" }.joined(separator: ","), l.white, neutral.map { "\($0)" }.joined(separator: ","),
                                          noise.map { "\($0)" }.joined(separator: ","), red, dark, light))
         return l
     }

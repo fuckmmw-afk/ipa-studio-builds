@@ -124,4 +124,45 @@ enum Quick {
         }
         return total
     }
+
+    /// Small letters are where the network invents strokes: reduced back, its picture disagrees with the camera's.
+    /// Returns trust per source pixel, 0...1. Call before `anchor`, which hides the disagreement.
+    static func trust(_ base: UnsafePointer<UInt8>, _ big: UnsafePointer<UInt8>, width w: Int, height h: Int, tolerance: Float) -> Burst.Gray {
+        let k = scale, W = w * k
+        var gap = Burst.Gray(w, h)
+        gap.p.withUnsafeMutableBufferPointer { g in
+            let g = g
+            DispatchQueue.concurrentPerform(iterations: h) { y in
+                for x in 0..<w {
+                    var s = 0
+                    for j in 0..<k { let p = big + ((y * k + j) * W + x * k) * 4; for i in 0..<k { s += Int(p[i * 4]) + Int(p[i * 4 + 1]) + Int(p[i * 4 + 2]) } }
+                    let b = base + (y * w + x) * 4
+                    g[y * w + x] = (Float(s) / Float(k * k) - Float(Int(b[0]) + Int(b[1]) + Int(b[2]))) / 3
+                }
+            }
+        }
+        gap = Fidelity.gauss(gap, 0.5)
+        for i in gap.p.indices { gap.p[i] *= gap.p[i] }
+        gap = Fidelity.gauss(gap, 2)
+        // Noise the network took out is no disagreement.
+        let calm = stride(from: 0, to: gap.p.count, by: 17).map { gap.p[$0] }.sorted(), noise = min(tolerance * tolerance, calm.isEmpty ? 0 : 1.5 * calm[calm.count / 5])
+        for i in gap.p.indices { gap.p[i] = exp(-max(0, gap.p[i] - noise) / (tolerance * tolerance)) }
+        return gap
+    }
+    /// Where `trust` is low, the camera's own pixels come back, enlarged and slightly sharpened. Returns the share given back.
+    @discardableResult
+    static func restore(_ base: UnsafePointer<UInt8>, _ big: UnsafeMutablePointer<UInt8>, width w: Int, height h: Int, trust: Burst.Gray) -> Double {
+        var plain = [Float](repeating: 0, count: w * h * 3)
+        for c in 0..<3 {
+            var g = Burst.Gray(w, h)
+            for i in 0..<w * h { g.p[i] = Float(base[i * 4 + c]) }
+            let soft = Fidelity.gauss(g, 1)
+            for i in 0..<w * h { plain[i * 3 + c] = g.p[i] + 0.8 * (g.p[i] - soft.p[i]) }
+        }
+        plain.withUnsafeBufferPointer { p in trust.p.withUnsafeBufferPointer { t in
+            let p = p.baseAddress!, t = t.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: h) { y in PlainRows(p, t, Int32(w), Int32(h), Int32(y * scale), Int32((y + 1) * scale), big) }
+        } }
+        return 1 - trust.p.reduce(0) { $0 + Double($1) } / Double(w * h)
+    }
 }
