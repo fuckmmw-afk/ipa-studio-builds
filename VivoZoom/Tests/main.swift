@@ -139,12 +139,6 @@ do {
         } }
         return Mosaic(width: W, height: H, red: 0, pixels: p)
     }
-    func shown(_ v: Double) -> Float { Float(min(1, 1.08 * pow(v, 1 / 2.4))) }
-    var linear = [Float](repeating: 1, count: w0 * h0 * 4), toned = linear
-    for y in 0..<h0 { for x in 0..<w0 { for c in 0..<3 {
-        let v = light(photo[((y + (h - h0) / 2) * w + x + (w - w0) / 2) * 4 + c])
-        linear[(y * w0 + x) * 4 + c] = Float(v); toned[(y * w0 + x) * 4 + c] = shown(v)
-    } } }
     var levels = Fusion.Levels()
     levels.neutral = [0.5, 1, 0.6]
     let start = Date(), plan = Fusion.plan(burst, levels), aligned = Date()
@@ -153,14 +147,17 @@ do {
     var worst = 0.0
     for (i, m) in zip(plan.order, plan.maps) { worst = max(worst, abs(Double(m.c) + moves[i].0 - home.0), abs(Double(m.f) + moves[i].1 - home.1)) }
     print("raw base", plan.order[0], "alignment error", worst, "seconds", aligned.timeIntervalSince(start))
-    precondition(worst < 0.35)
-    // The reference belongs to the base frame: shift the comparison by its movement.
+    precondition(worst < 0.15)
+    // Apple's development would be that of the base frame.
+    func shown(_ v: Double) -> Float { Float(min(1, 1.08 * pow(v, 1 / 2.4))) }
+    var linear = [Float](repeating: 1, count: w0 * h0 * 4), toned = linear
+    for y in 0..<h0 { for x in 0..<w0 {
+        let v = scene(450 + Double(x) + 0.5 - 360 + home.0 * 1.5, 360 + Double(y) + 0.5 - 268 + home.1 * 1.5)
+        for c in 0..<3 { linear[(y * w0 + x) * 4 + c] = Float(v[c]); toned[(y * w0 + x) * 4 + c] = shown(v[c]) }
+    } }
     func error(_ p: [UInt8]) -> Double {
-        let dx = Int((home.0 * 1.5).rounded()), dy = Int((home.1 * 1.5).rounded())
         var s = 0.0, n = 0.0
-        for y in 40..<h0 - 40 { for x in 40..<w0 - 40 { for c in 0..<3 {
-            let d = Double(p[(y * w0 + x) * 4 + c]) - 255 * Double(toned[((y + dy) * w0 + x + dx) * 4 + c]); s += d * d; n += 1
-        } } }
+        for y in 40..<h0 - 40 { for x in 40..<w0 - 40 { for c in 0..<3 { let i = (y * w0 + x) * 4 + c, d = Double(p[i]) - 255 * Double(toned[i]); s += d * d; n += 1 } } }
         return (s / n).squareRoot()
     }
     var one = plan
@@ -170,7 +167,7 @@ do {
     let (lone, _) = Fusion.merge(burst, levels, one, scale: 1.5, width: w0, height: h0)
     let (single, _) = Fusion.grade(lone, linear: linear, toned: toned, width: w0, height: h0)
     print("raw", report, "gap", off, "merge", b.timeIntervalSince(a), "grade", c.timeIntervalSince(b), "rms one", error(single), "all", error(picture))
-    precondition(report.weight > 5 && error(picture) < 0.8 * error(single))
+    precondition(report.weight > 5 && off < 6 && error(picture) < 0.8 * error(single))
     let q = Burst.Affine(a: 1.01, b: 0.02, c: 5, d: -0.015, e: 0.99, f: -7), back = q.inverse.after(q).at(31, -12)
     precondition(abs(back.0 - 31) < 1e-6 && abs(back.1 + 12) < 1e-6)
 }

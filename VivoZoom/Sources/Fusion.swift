@@ -67,7 +67,8 @@ enum Fusion {
         var found = [Burst.Affine?](repeating: nil, count: all.count)
         DispatchQueue.concurrentPerform(iterations: all.count) { i in
             guard i != base, let r = pyramids[base], let f = pyramids[i], let m = Burst.align(r, f) else { return }
-            lock.lock(); found[i] = m; lock.unlock()
+            let fine = Burst.refine(r[0], f[0], m)
+            lock.lock(); found[i] = fine; lock.unlock()
         }
         var plan = Plan(order: [base], maps: [map(Burst.Affine(c: 0, f: 0))], weights: [1], shift: 0)
         for i in all.indices where i != base {

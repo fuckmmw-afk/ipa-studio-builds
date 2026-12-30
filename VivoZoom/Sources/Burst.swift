@@ -152,6 +152,65 @@ enum Burst {
         return m
     }
 
+    /// Gauss-Newton over the whole picture: block matching leaves a few tenths of a pixel, merging RAW needs less.
+    static func refine(_ r: Gray, _ f: Gray, _ start: Affine) -> Affine {
+        var m = start
+        let cx = Double(r.w) / 2, cy = Double(r.h) / 2
+        for _ in 0..<4 {
+            var s = [[Double]](repeating: [Double](repeating: 0, count: 7), count: 6), limit = 0.0
+            r.p.withUnsafeBufferPointer { rp in f.p.withUnsafeBufferPointer { fp in
+                func at(_ x: Double, _ y: Double) -> (v: Double, dx: Double, dy: Double)? {
+                    guard x >= 1, y >= 1, x < Double(f.w - 3), y < Double(f.h - 3) else { return nil }
+                    let ix = Int(x), iy = Int(y), i = iy * f.w + ix
+                    let wx = cubic(Float(x - Double(ix))), wy = cubic(Float(y - Double(iy)))
+                    func row(_ j: Int) -> Float { let q = i + j * f.w; return wx[0] * fp[q - 1] + wx[1] * fp[q] + wx[2] * fp[q + 1] + wx[3] * fp[q + 2] }
+                    let a = Float(x - Double(ix)), b = Float(y - Double(iy)), w = f.w
+                    let v = wy[0] * row(-1) + wy[1] * row(0) + wy[2] * row(1) + wy[3] * row(2)
+                    func gx(_ q: Int) -> Float { (fp[q + 1] - fp[q - 1]) * 0.5 }
+                    func gy(_ q: Int) -> Float { (fp[q + w] - fp[q - w]) * 0.5 }
+                    let dx = (gx(i) * (1 - a) + gx(i + 1) * a) * (1 - b) + (gx(i + w) * (1 - a) + gx(i + w + 1) * a) * b
+                    let dy = (gy(i) * (1 - a) + gy(i + 1) * a) * (1 - b) + (gy(i + w) * (1 - a) + gy(i + w + 1) * a) * b
+                    return (Double(v), Double(dx), Double(dy))
+                }
+                var gaps = [Double]()
+                for y in stride(from: 8, to: r.h - 8, by: 11) { for x in stride(from: 8, to: r.w - 8, by: 11) {
+                    let q = m.at(Double(x) - cx, Double(y) - cy)
+                    if let p = at(q.0 + cx, q.1 + cy) { gaps.append(abs(p.v - Double(rp[y * r.w + x]))) }
+                } }
+                guard gaps.count > 50 else { return }
+                gaps.sort()
+                limit = max(0.5, 4 * gaps[gaps.count / 2])
+                for y in stride(from: 4, to: r.h - 4, by: 2) { for x in stride(from: 4 + y / 2 % 2, to: r.w - 4, by: 2) {
+                    let X = Double(x) - cx, Y = Double(y) - cy, q = m.at(X, Y)
+                    guard let p = at(q.0 + cx, q.1 + cy) else { continue }
+                    let e = Double(rp[y * r.w + x]) - p.v, t = e / limit
+                    guard abs(t) < 1 else { continue }
+                    let k = (1 - t * t) * (1 - t * t), u = X / cx, v = Y / cx
+                    let j = (p.dx * u, p.dx * v, p.dx, p.dy * u, p.dy * v, p.dy)
+                    withUnsafeBytes(of: j) { b in
+                        let j = b.bindMemory(to: Double.self)
+                        for a in 0..<6 { let g = k * j[a]; for c in a..<6 { s[a][c] += g * j[c] }; s[a][6] += g * e }
+                    }
+                } }
+            } }
+            guard limit > 0 else { return start }
+            for a in 0..<6 { for c in 0..<a { s[a][c] = s[c][a] } }
+            let size = (0..<6).reduce(0) { $0 + s[$1][$1] } / 6
+            guard size > 0 else { return start }
+            for a in 0..<6 { s[a][a] += 1e-5 * size }
+            for i in 0..<6 {
+                guard abs(s[i][i]) > 1e-9 * size else { return start }
+                for q in 0..<6 where q != i { let k = s[q][i] / s[i][i]; for c in i..<7 { s[q][c] -= k * s[i][c] } }
+            }
+            let d = (0..<6).map { s[$0][6] / s[$0][$0] }
+            m.a += d[0] / cx; m.b += d[1] / cx; m.c += d[2]; m.d += d[3] / cx; m.e += d[4] / cx; m.f += d[5]
+            if d.allSatisfy({ abs($0) < 0.005 }) { break }
+        }
+        // It only polishes; a jump means it lost the way.
+        guard abs(m.c - start.c) < 1, abs(m.f - start.f) < 1, abs(m.a - start.a) < 0.01, abs(m.e - start.e) < 0.01 else { return start }
+        return m
+    }
+
     private static func fit(_ pts: [(x: Double, y: Double, u: Double, v: Double, w: Double)], from m: Affine, full: Bool) -> Affine? {
         guard pts.count >= 6 else { return nil }
         var now = m
