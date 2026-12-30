@@ -48,5 +48,5 @@ for units in [MLComputeUnits.cpuOnly, .cpuAndNeuralEngine] {
     for i in dst.indices { let d = abs(Int(dst[i]) - Int(expected[i])); sum += d; if d > 16 { far += 1 } }
     let mean = Double(sum) / Double(w * h * 3)
     print("units", units.rawValue, "change", change, "error", mean, "far", far, "seconds per tile", seconds / 4)
-    precondition(change > 2 && mean < change * 0.1)
+    precondition(change > 2 && mean < 0.1 && far == 0)
 }
