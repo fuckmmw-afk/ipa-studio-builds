@@ -8,9 +8,9 @@ struct Tuning: Equatable {
     var soften = 0.67
     var amount = 1.0
     /// How far real pixels are stretched before the diffusion model sees them, 0 = off. Smaller invents more.
-    var invent = 1.8
+    var invent = 1.3
     var inventAmount = 1.0
-    var neural = false
+    var gpu = false
 }
 
 struct Shot {
@@ -43,7 +43,10 @@ final class Enhancer {
 
     init() {
         for name in [UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in self?.queue.async { self?.detail = nil } }
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                journal.log("detail.drop", name.rawValue)
+                self?.queue.async { self?.detail = nil }
+            }
         }
     }
     func cancel() { lock.lock(); stopped = true; lock.unlock() }
@@ -72,7 +75,7 @@ final class Enhancer {
 
     /// The chosen processor first, then the other one if it fails or returns garbage.
     private func invent(_ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>, _ w: Int, _ h: Int, _ tuning: Tuning, _ progress: (Double) -> Void) throws -> Double {
-        let order: [MLComputeUnits] = tuning.neural ? [.cpuAndNeuralEngine, .cpuAndGPU] : [.cpuAndGPU, .cpuAndNeuralEngine]
+        let order: [MLComputeUnits] = tuning.gpu ? [.cpuAndGPU, .cpuAndNeuralEngine] : [.cpuAndNeuralEngine, .cpuAndGPU]
         var last: Error = Message("Модель дорисовки не загрузилась")
         for units in order {
             do {
@@ -107,7 +110,14 @@ final class Enhancer {
         throw last
     }
     /// The first load compiles for the Neural Engine, so do it before the first photo.
-    func warmUp() { queue.async { _ = try? self.load() } }
+    func warmUp(detail units: MLComputeUnits?) {
+        lock.lock(); stopped = false; lock.unlock()
+        queue.async {
+            _ = try? self.load()
+            guard let units else { return }
+            do { _ = try self.loadDetail(units) } catch { journal.error("detail.warm", error) }
+        }
+    }
 
     static func digitalZoom(_ data: Data) -> Double {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -148,44 +158,53 @@ final class Enhancer {
         let longest = max(image.width, image.height)
         // How many real pixels the long side holds.
         let real = Double(min(longest, 4032)) / max(1, shot.digitalZoom)
-        let long = inventing ? Int(min(4032, max(1216, real * tuning.invent)).rounded()) : Restore.canvas(longSide: longest, digitalZoom: shot.digitalZoom)
+        // The short side must hold one tile. More stretch than asked makes the model soften instead of inventing.
+        let least = Double(Detail.tw) * Double(longest) / Double(min(image.width, image.height))
+        let long = inventing ? Int(min(4032, max(least, real, min(real * tuning.invent, 2700))).rounded(.up)) : Restore.canvas(longSide: longest, digitalZoom: shot.digitalZoom)
         let scale = Double(long) / Double(max(image.width, image.height))
-        let w = Int((Double(image.width) * scale).rounded()), h = Int((Double(image.height) * scale).rounded())
-        let input = try Self.context(w, h, space)
+        var w = Int((Double(image.width) * scale).rounded()), h = Int((Double(image.height) * scale).rounded())
+        var input = try Self.context(w, h, space)
         input.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        let soft = try Self.context(w, h, space), output = try Self.context(w, h, space)
-        guard let src = input.data?.assumingMemoryBound(to: UInt8.self), let low = soft.data?.assumingMemoryBound(to: UInt8.self), let dst = output.data?.assumingMemoryBound(to: UInt8.self)
-        else { throw Message("Не хватает памяти на такой кадр") }
+        func bytes(_ c: CGContext) throws -> UnsafeMutablePointer<UInt8> {
+            guard let p = c.data?.assumingMemoryBound(to: UInt8.self) else { throw Message("Не хватает памяти на такой кадр") }
+            return p
+        }
 
         let stretch = Double(long) / real
-        var base = src, invented = 0.0, inventTime = 0.0, tiles = 0
-        let middle = inventing ? try Self.context(w, h, space) : nil
-        if let middle {
-            guard let mid = middle.data?.assumingMemoryBound(to: UInt8.self) else { throw Message("Не хватает памяти на такой кадр") }
+        var sigma = tuning.soften * stretch
+        var invented = 0.0, inventTime = 0.0, tiles = 0
+        if inventing {
+            let middle = try Self.context(w, h, space)
             let t = CACurrentMediaTime()
             tiles = try Detail.tiles(w, h)
-            invented = try invent(src, mid, w, h, tuning) { p in DispatchQueue.main.async { progress(p * 0.95) } }
+            invented = try invent(try bytes(input), try bytes(middle), w, h, tuning) { p in DispatchQueue.main.async { progress(p * 0.9) } }
             inventTime = CACurrentMediaTime() - t
-            base = mid
+            withExtendedLifetime(input) {}
+            guard let drawn = middle.makeImage() else { throw Message("Не удалось собрать результат") }
+            // The small network only sharpens enlarged input, at the original size it would soften.
+            let k = min(2, 8064 / Double(max(w, h)))
+            w = Int((Double(w) * k).rounded()); h = Int((Double(h) * k).rounded())
+            input = try Self.context(w, h, space)
+            input.draw(drawn, in: CGRect(x: 0, y: 0, width: w, height: h))
+            sigma = tuning.soften * 1.95 * k / 2
         }
-        // The diffusion result is already denoised, so it needs a lighter blur.
-        let sigma = tuning.soften * stretch * (inventing ? 0.8 : 1)
-        try Restore.soften(base, low, width: w, height: h, sigma: sigma)
+        let soft = try Self.context(w, h, space), output = try Self.context(w, h, space)
+        let src = try bytes(input), low = try bytes(soft), dst = try bytes(output)
+        try Restore.soften(src, low, width: w, height: h, sigma: sigma)
         let infer = Restore.infer(try load())
         var seconds = 0.0
-        let change = try Restore.run(base, soft: low, dst, width: w, height: h, amount: Float(tuning.amount), infer: { x in
+        let change = try Restore.run(src, soft: low, dst, width: w, height: h, amount: Float(tuning.amount), infer: { x in
             try self.check()
             let t = CACurrentMediaTime()
             defer { seconds += CACurrentMediaTime() - t }
             return try infer(x)
-        }, progress: { p in DispatchQueue.main.async { progress(inventing ? 0.95 + p * 0.05 : p) } })
-        if let middle { withExtendedLifetime(middle) {} }
+        }, progress: { p in DispatchQueue.main.async { progress(inventing ? 0.9 + p * 0.1 : p) } })
         withExtendedLifetime((input, soft)) {}
 
         guard var result = output.makeImage() else { throw Message("Не удалось собрать результат") }
-        let target = inventing ? min(longest, 4032) : min(long, 4032)
-        if target != long {
-            let k = Double(target) / Double(long)
+        let target = inventing ? min(longest, 4032) : min(max(w, h), 4032)
+        if target != max(w, h) {
+            let k = Double(target) / Double(max(w, h))
             let small = try Self.context(Int((Double(w) * k).rounded()), Int((Double(h) * k).rounded()), space)
             small.draw(result, in: CGRect(x: 0, y: 0, width: small.width, height: small.height))
             guard let c = small.makeImage() else { throw Message("Не удалось собрать результат") }

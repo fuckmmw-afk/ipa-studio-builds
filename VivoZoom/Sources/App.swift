@@ -29,10 +29,10 @@ struct RootView: View {
     @AppStorage("enabled") private var enabled = true
     @AppStorage("soften") private var soften = 0.67
     @AppStorage("cosmetic") private var amount = 0.8
-    @AppStorage("invent") private var invent = 1.8
-    @AppStorage("inventAmount") private var inventAmount = 1.0
-    @AppStorage("inventFrom") private var inventFrom = 1.2
-    @AppStorage("neural") private var neural = false
+    @AppStorage("invent2") private var invent = 1.3
+    @AppStorage("inventAmount2") private var inventAmount = 1.0
+    @AppStorage("inventFrom2") private var inventFrom = 1.5
+    @AppStorage("gpu") private var gpu = false
     @AppStorage("full") private var full = false
     @AppStorage("autosave") private var autosave = false
     @State private var shot: Shot?
@@ -89,7 +89,7 @@ struct RootView: View {
         }
         .statusBarHidden()
         .fullScreenCover(isPresented: Binding(get: { shot != nil }, set: { if !$0 { shot = nil } }), onDismiss: { camera.start() }) {
-            if let shot { ReviewView(shot: shot, enhance: enabled, tuning: Tuning(soften: soften, amount: amount, invent: shot.digitalZoom >= inventFrom - 0.02 ? invent : 0, inventAmount: inventAmount, neural: neural), autosave: autosave) }
+            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu), autosave: autosave) }
         }
         .sheet(isPresented: $settings) { SettingsView() }
         .onAppear {
@@ -97,10 +97,10 @@ struct RootView: View {
             let info = Bundle.main.infoDictionary
             journal.log("app.open", "v=\(info?["CFBundleShortVersionString"] ?? "?") iOS=\(UIDevice.current.systemVersion)")
             camera.start()
-            Enhancer.shared.warmUp()
+            warmUp()
         }
         .onChange(of: phase) { p in
-            if p == .active, shot == nil { camera.start() } else if p == .background { camera.stop() }
+            if p == .active, shot == nil { camera.start(); warmUp() } else if p == .background { camera.stop() }
         }
         .onChange(of: picked) { item in
             guard let item else { return }
@@ -123,6 +123,9 @@ struct RootView: View {
             Button(e + " · Повторить") { camera.error = nil; camera.start() }.font(.footnote)
         }
     }
+    private func warmUp() {
+        Enhancer.shared.warmUp(detail: enabled && invent > 0 ? (gpu ? .cpuAndGPU : .cpuAndNeuralEngine) : nil)
+    }
     private func open(_ new: Shot) { camera.stop(); shot = new }
     private func take() {
         busy = true
@@ -139,13 +142,13 @@ struct InventControls: View {
     var body: some View {
         Picker("Дорисовка ИИ", selection: $invent) {
             Text("Выкл").tag(0.0)
-            Text("Смело").tag(1.2)
-            Text("Норма").tag(1.8)
-            Text("Тонко").tag(2.4)
+            Text("Смело").tag(1.0)
+            Text("Норма").tag(1.3)
+            Text("Мягко").tag(1.8)
         }.pickerStyle(.segmented)
         HStack {
             Text("Дорисовка").font(.footnote)
-            Slider(value: $amount, in: 0.2...1.5, step: 0.1)
+            Slider(value: $amount, in: 0.2...1.2, step: 0.1)
             Text("\(Int((amount * 100).rounded()))%").font(.footnote.monospacedDigit()).frame(width: 48, alignment: .trailing)
         }.disabled(invent == 0)
     }
@@ -194,7 +197,7 @@ struct ReviewView: View {
             if result != nil {
                 Picker("Вид", selection: $after) { Text("До").tag(false); Text("После").tag(true) }.pickerStyle(.segmented)
             }
-            Text(note.isEmpty ? (result?.info ?? (busy ? "Обработка…" : "")) : note).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
+            Text(note.isEmpty ? (result?.info ?? (busy ? (progress == 0 ? "Готовлю нейросеть… После установки это до минуты, один раз" : "Обработка…") : "Оригинал без обработки. Улучшить можно кнопкой")) : note).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
             InventControls(invent: $tuning.invent, amount: $tuning.inventAmount).disabled(busy)
             TuningControls(soften: $tuning.soften, amount: $tuning.amount).disabled(busy)
             if busy {
@@ -295,10 +298,10 @@ struct SettingsView: View {
     @AppStorage("enabled") private var enabled = true
     @AppStorage("soften") private var soften = 0.67
     @AppStorage("cosmetic") private var amount = 0.8
-    @AppStorage("invent") private var invent = 1.8
-    @AppStorage("inventAmount") private var inventAmount = 1.0
-    @AppStorage("inventFrom") private var inventFrom = 1.2
-    @AppStorage("neural") private var neural = false
+    @AppStorage("invent2") private var invent = 1.3
+    @AppStorage("inventAmount2") private var inventAmount = 1.0
+    @AppStorage("inventFrom2") private var inventFrom = 1.5
+    @AppStorage("gpu") private var gpu = false
     @AppStorage("full") private var full = false
     @AppStorage("autosave") private var autosave = false
     var body: some View {
@@ -310,11 +313,12 @@ struct SettingsView: View {
                     Picker("Включать сама", selection: $inventFrom) {
                         Text("Всегда").tag(1.0)
                         Text("От 10×").tag(1.2)
+                        Text("От 12×").tag(1.5)
                         Text("От 16×").tag(2.0)
                         Text("От 24×").tag(3.0)
                     }
-                    Toggle("Считать на Neural Engine", isOn: $neural)
-                } header: { Text("Дорисовка ИИ") } footer: { Text("Stable Diffusion придумывает мелкие детали, которых на снимке не видно. «Смело» фантазирует больше и работает быстрее, «Тонко» держится ближе к снимку. Надписи и лица может исказить. На малом зуме кадр большой, и обработка заметно дольше. Если на видеочипе медленно, попробуй Neural Engine.") }
+                    Toggle("Считать на видеочипе", isOn: $gpu)
+                } header: { Text("Дорисовка ИИ") } footer: { Text("Stable Diffusion придумывает мелкие детали, которых на снимке не видно. «Смело» прорисовывает больше всего и работает быстрее, «Мягко» спокойнее. Надписи и лица может исказить. До 8× телефон снимает чётко без растягивания, там обработка только портит фактуру. После установки нейросеть один раз готовится до минуты.") }
                 Section {
                     TuningControls(soften: $soften, amount: $amount)
                 } header: { Text("Косметика") } footer: { Text("Маленькая сеть, чистит края. «Детали» сохраняет больше мелкой фактуры, «Чисто» сильнее убирает рваные края и шум. Если картинка кажется искусственной, уменьши силу.") }
