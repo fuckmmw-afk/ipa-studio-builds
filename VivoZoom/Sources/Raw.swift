@@ -43,7 +43,7 @@ final class RawBurst {
     }
 
     /// `long`: width of the result. `single` leaves only the sharpest frame.
-    func picture(long: Int, single: Bool) throws -> (Frame, Int) {
+    func picture(long: Int, single: Bool, sharpen: Double = 1) throws -> (Frame, Int) {
         let begin = CACurrentMediaTime()
         let w = long, h = long * 3 / 4, scale = Double(long) * crop / Double(4032)
         if plan == nil { plan = Fusion.plan(mosaics, levels) }
@@ -60,11 +60,11 @@ final class RawBurst {
         }
         let shown = CACurrentMediaTime()
         if single { p.order = [p.order[0]]; p.maps = [p.maps[0]]; p.weights = [1]; p.shift = 0 }
-        let (merged, r) = Fusion.merge(mosaics, levels, p, scale: scale, width: w, height: h)
+        let (merged, r) = Fusion.merge(mosaics, levels, p, scale: scale, width: w, height: h, sharpen: sharpen)
         let joined = CACurrentMediaTime()
         let (bytes, off) = Fusion.grade(merged, linear: look!.linear, toned: look!.toned, width: w, height: h)
-        journal.log("raw.merged", String(format: "%d/%d weight=%.1f shift=%.0f base=%d noise=%.5f/%.6f gap=%.1f %dx%d scale=%.2f align=%.2f look=%.2f merge=%.2f grade=%.2f с",
-                                         r.used, mosaics.count, r.weight, r.shift, r.base, r.slope, r.floor, off, w, h, scale, ready - begin, shown - ready, joined - shown, CACurrentMediaTime() - joined))
+        journal.log("raw.merged", String(format: "%d/%d weight=%.1f shift=%.0f base=%d noise=%.5f/%.6f gap=%.1f %dx%d scale=%.2f sharpen=%.1f align=%.2f look=%.2f merge=%.2f grade=%.2f с",
+                                         r.used, mosaics.count, r.weight, r.shift, r.base, r.slope, r.floor, off, w, h, scale, sharpen, ready - begin, shown - ready, joined - shown, CACurrentMediaTime() - joined))
         return (Frame(width: w, height: h, data: Data(bytes)), Int(r.weight.rounded()))
     }
     /// What the phone would give from one frame, for "До".

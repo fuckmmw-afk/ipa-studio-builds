@@ -82,7 +82,7 @@ enum Fusion {
     }
 
     /// Linear RGB of the sensor, white balanced, `width` x `height` pixels at `scale` per sensor pixel around the centre.
-    static func merge(_ all: [Mosaic], _ l: Levels, _ plan: Plan, scale: Double, width: Int, height: Int, sharpen: Double = 1.8) -> ([Float], Report) {
+    static func merge(_ all: [Mosaic], _ l: Levels, _ plan: Plan, scale: Double, width: Int, height: Int, sharpen: Double = 1) -> ([Float], Report) {
         let n = plan.order.count, first = all[plan.order[0]], win = window(first), w = Int(win.w), h = Int(win.h)
         var report = Report(used: n, weight: 0, shift: plan.shift, base: plan.order[0])
         let pointers = plan.order.map { i -> UnsafeMutablePointer<UInt16> in

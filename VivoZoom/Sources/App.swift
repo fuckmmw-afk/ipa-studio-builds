@@ -49,6 +49,7 @@ struct RootView: View {
     @AppStorage("rawOn") private var rawOn = true
     @AppStorage("rawCount") private var rawCount = 0
     @AppStorage("rawShort") private var rawShort = true
+    @AppStorage("rawCrisp") private var rawCrisp = 1.0
     @AppStorage("liveSmooth") private var liveSmooth = true
     @State private var takes: [Take] = []
     @State private var step = ""
@@ -119,7 +120,7 @@ struct RootView: View {
         }
         .statusBarHidden()
         .fullScreenCover(isPresented: Binding(get: { shot != nil }, set: { if !$0 { shot = nil } }), onDismiss: { camera.start() }) {
-            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu, fast: fast, look: look, burst: burst > 0 || shot.raw != nil, fidelity: fidelity), autosave: autosave) }
+            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu, fast: fast, look: look, burst: burst > 0 || shot.raw != nil, crisp: rawCrisp, fidelity: fidelity), autosave: autosave) }
         }
         .sheet(isPresented: $settings) { SettingsView() }
         .fullScreenCover(isPresented: $raw, onDismiss: { takes = []; camera.start() }) { ProbeView(takes: takes) }
@@ -390,12 +391,14 @@ struct RawControls: View {
     @AppStorage("rawOn") private var on = true
     @AppStorage("rawCount") private var count = 0
     @AppStorage("rawShort") private var short = true
+    @AppStorage("rawCrisp") private var crisp = 1.0
     var body: some View {
         Section {
             Toggle("Снимать RAW на зуме", isOn: $on)
             Group {
                 Picker("Сырых кадров", selection: $count) { Text("Сама").tag(0); Text("8").tag(8); Text("16").tag(16) }
                 Toggle("Короткая выдержка", isOn: $short)
+                Picker("Резкость", selection: $crisp) { Text("Мягко").tag(0.5); Text("Норма").tag(1.0); Text("Сильно").tag(1.8) }
             }.disabled(!on)
         } header: { Text("RAW") } footer: { Text("На зуме больше 8× телефон снимает серию сырых кадров и сам складывает их, без обработки Apple. «Сама»: 8 кадров при хорошем свете, 16 в темноте. «Короткая выдержка» убирает смаз от дрожания руки. Если RAW не получится, снимок сделается обычным способом.") }
     }

@@ -16,6 +16,8 @@ struct Tuning: Equatable {
     /// 0 picks by the burst, 1 texture (PLKSR), 2 clean (Real-ESRGAN).
     var look = 0
     var burst = true
+    /// Sharpening of the merged RAW burst.
+    var crisp = 1.0
     /// 0: the model may redraw anything, 2: only what the camera could not resolve.
     var fidelity = 2
 }
@@ -289,7 +291,7 @@ final class Enhancer {
         let longest = shot.raw == nil ? max(image.width, image.height) : 4032
         if let raw = shot.raw {
             let long = Int(min(Double(longest) / max(1, shot.digitalZoom) * 0.75, 1700)) / 8 * 8
-            let (f, n) = try raw.picture(long: max(416, long), single: !tuning.burst)
+            let (f, n) = try raw.picture(long: max(416, long), single: !tuning.burst, sharpen: tuning.crisp)
             guard let p = Self.picture(f)?.cgImage else { throw Message("Не удалось собрать сырые кадры") }
             picture = p; frames = n
             try check()

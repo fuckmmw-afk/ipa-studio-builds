@@ -167,7 +167,7 @@ do {
     let (lone, _) = Fusion.merge(burst, levels, one, scale: 1.5, width: w0, height: h0)
     let (single, _) = Fusion.grade(lone, linear: linear, toned: toned, width: w0, height: h0)
     print("raw", report, "gap", off, "merge", b.timeIntervalSince(a), "grade", c.timeIntervalSince(b), "rms one", error(single), "all", error(picture))
-    precondition(report.weight > 5 && off < 6 && error(picture) < 0.8 * error(single))
+    precondition(report.weight > 5 && off < 6 && error(picture) < 0.75 * error(single))
     let q = Burst.Affine(a: 1.01, b: 0.02, c: 5, d: -0.015, e: 0.99, f: -7), back = q.inverse.after(q).at(31, -12)
     precondition(abs(back.0 - 31) < 1e-6 && abs(back.1 + 12) < 1e-6)
 }
