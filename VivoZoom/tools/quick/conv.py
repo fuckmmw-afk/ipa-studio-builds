@@ -22,5 +22,9 @@ def build(x):
 prog=mb.program(input_specs=[mb.TensorSpec(shape=(1,3,H,W))],opset_version=ct.target.iOS16)(lambda image:build(image))
 q=ct.convert(prog,convert_to='mlprogram',inputs=[ct.ImageType(name='image',shape=(1,3,H,W),scale=1/255.,color_layout=ct.colorlayout.BGR if 0 else ct.colorlayout.RGB)],outputs=[ct.ImageType(name='large',color_layout=ct.colorlayout.RGB)],compute_precision=ct.precision.FLOAT16,minimum_deployment_target=ct.target.iOS16)
 q.save(out)
+# coremltools drops the image output for hand-built programs, so it is declared here
+spec=q.get_spec();t=spec.description.output[0].type;t.ClearField('multiArrayType');t.imageType.width=W*4;t.imageType.height=H*4
+t.imageType.colorSpace=ct.proto.FeatureTypes_pb2.ImageFeatureType.RGB
+import shutil;tmp=out+'.tmp.mlpackage';shutil.move(out,tmp);ct.models.MLModel(spec,weights_dir=tmp+'/Data/com.apple.CoreML/weights',skip_model_load=True).save(out);shutil.rmtree(tmp)
 from collections import Counter
 print(out,Counter(o.type for o in q.get_spec().mlProgram.functions['main'].block_specializations['CoreML6' if 'CoreML6' in q.get_spec().mlProgram.functions['main'].block_specializations else list(q.get_spec().mlProgram.functions['main'].block_specializations)[0]].operations if o.type!='const'))
