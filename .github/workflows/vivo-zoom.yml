@@ -18,10 +18,14 @@ jobs:
       - run: cd VivoZoom && xcrun swiftc -O Tests/main.swift Sources/Restore.swift Sources/Detail.swift -o "$RUNNER_TEMP/check" && "$RUNNER_TEMP/check"
   build:
     runs-on: macos-latest
+    permissions: { contents: write }
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false, sparse-checkout: VivoZoom }
       - run: VivoZoom/build.sh
-      - uses: actions/upload-artifact@v4
-        with: { name: VivoCamera-unsigned, path: VivoZoom/dist/VivoCamera.ipa, compression-level: 0, if-no-files-found: error }
+      # The app is too big for the artifact quota, so it goes into a private release.
+      - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: |
+          tag="vivo-zoom-$GITHUB_RUN_NUMBER"
+          gh release create "$tag" VivoZoom/dist/VivoCamera.ipa --target "$GITHUB_SHA" --prerelease --title "Vivo Camera 0.4.$GITHUB_RUN_NUMBER" --notes "Unsigned build"

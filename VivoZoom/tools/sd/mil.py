@@ -35,10 +35,11 @@ class Net:
                 x=list(getattr(q,k).values)
                 if k in('strings','bools'): return x[0]
                 if k in('ints','longInts'): return x if sh else x[0]
+                if ty=='FLOAT16' and k=='bytes': pass
                 a=np.array(x,np.float32).reshape(sh)
-        return torch.from_numpy(np.array(a))
-    def __call__(s,x,hook=None):
-        E={'codes':x,'rgb':x}
+        return torch.from_numpy(np.array(a,np.float32) if ty=='FLOAT16' else np.array(a))
+    def __call__(s,x,hook=None,multi=False):
+        E=dict(x) if isinstance(x,dict) else {'codes':x,'rgb':x}
         for i,(t,n,a) in enumerate(s.O):
             G=lambda k:[(y[1] if isinstance(y,tuple) else E[y] if y in E else s.C[y]) for y in a[k]]
             g=lambda k,d=None:G(k)[0] if k in a else d
@@ -72,6 +73,9 @@ class Net:
             elif t=='rsqrt':r=(X+float(g('epsilon',0))).rsqrt()
             elif t=='gelu':m=g('mode','EXACT');r=F.gelu(X,approximate='none' if m=='EXACT' else 'tanh')
             elif t in('upsample_nearest_neighbor',):r=F.interpolate(X,scale_factor=(float(g('scale_factor_height')),float(g('scale_factor_width'))),mode='nearest')
+            elif t=='relu':r=X.relu()
+            elif t=='square':r=X*X
+            elif t=='tanh':r=X.tanh()
             elif t=='silu':r=F.silu(X)
             elif t=='cast':r=X.to({'int32':torch.int32,'float16':torch.float32,'fp16':torch.float32,'fp32':torch.float32,'float32':torch.float32}.get(g('dtype'),torch.int64 if 'int' in g('dtype') else torch.float32))
             elif t=='gather':
@@ -82,5 +86,5 @@ class Net:
             r=X=None
             for v in a.values():
                 for y in v:
-                    if isinstance(y,str) and s.last[y]==i:E.pop(y,None)
-        return E[s.out[0]]
+                    if isinstance(y,str) and s.last[y]==i and y not in s.out:E.pop(y,None)
+        return {k:E[k] for k in s.out} if multi else E[s.out[0]]

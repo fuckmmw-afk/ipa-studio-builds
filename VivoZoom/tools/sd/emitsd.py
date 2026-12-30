@@ -71,7 +71,12 @@ def emit(i,a,b,ins,outs,sh):
                 p=q['pad'];p=[0]*(8-len(p))+list(p);r=mb.pad(x=X,pad=p,mode='constant',constant_val=f16(q['value']))
             elif o=='reshape':r=mb.reshape(x=X,shape=[int(v) for v in sh[q['out']]])
             elif o=='transpose':r=mb.transpose(x=X,perm=q['perm'])
-            elif o=='mean':r=mb.reduce_mean(x=X,axes=q['axes'],keep_dims=True)
+            elif o=='mean':
+                # Two short steps: a long FP16 sum stops growing.
+                u=sh[q['x']];ax,=q['axes'];n=u[ax];p=max(d for d in range(1,int(n**.5)+1) if n%d==0)
+                if len(u)==3 and ax==2:r=mb.reduce_mean(x=mb.reduce_mean(x=mb.reshape(x=X,shape=[u[0],u[1],p,n//p]),axes=[3],keep_dims=True),axes=[2],keep_dims=False)
+                elif len(u)==4 and ax==1:r=mb.reshape(x=mb.reduce_mean(x=mb.reduce_mean(x=mb.reshape(x=X,shape=[1,p,n//p,u[2]*u[3]]),axes=[2],keep_dims=True),axes=[1],keep_dims=True),shape=[1,1,u[2],u[3]])
+                else:raise Exception((u,ax))
             elif o=='rsqrt':r=mb.rsqrt(x=X,epsilon=f16(max(q['eps'],1e-4)))
             elif o=='silu':r=mb.silu(x=X)
             elif o=='gelu':r=mb.gelu(x=X,mode='TANH_APPROXIMATION')
@@ -88,10 +93,10 @@ def emit(i,a,b,ins,outs,sh):
     P_.add_function('main',f)
     pp=ct.PassPipeline.DEFAULT;pp.remove_passes({'common::fuse_elementwise_to_batchnorm'})
     m=ct.convert(P_,pass_pipeline=pp,convert_to='mlprogram',minimum_deployment_target=ct.target.iOS16,compute_precision=ct.precision.FLOAT16,inputs=[ct.TensorType(name=k,shape=sh[k],dtype=f16) for k in ins],outputs=[ct.TensorType(name='o_'+k,dtype=f16) for k in outs],skip_model_load=True)
-    p=f'sdout/Detail{i}.mlpackage';shutil.rmtree(p,ignore_errors=True);m.save(p)
-FL=[]
+    p=f'{OUT}/Detail{i}.mlpackage';shutil.rmtree(p,ignore_errors=True);m.save(p)
+FL=[];OUT=os.environ.get('OUT','sdout')
 if __name__=='__main__':
-    os.makedirs('sdout',exist_ok=True);sh=shapes();C=chunks();last={}
+    os.makedirs(OUT,exist_ok=True);sh=shapes();C=chunks();last={}
     for i,q in enumerate(IR):
         for k in use(q):last[k]=i
     last[out]=1e9;made={'rgb':-1}
@@ -101,6 +106,6 @@ if __name__=='__main__':
     for i,(a,b) in enumerate(C):
         ins=[k for k in made if made[k]<a and any(k in use(q) for q in IR[a:b])];outs=[k for k in made if a<=made[k]<b and last.get(k,-1)>=b]
         man.append(dict(ins=ins,outs=outs))
-    print(man);json.dump(dict(chunks=man,out=out),open('sdout/plan.json','w'))
+    print(man);json.dump(dict(chunks=man,out=out),open(OUT+'/plan.json','w'))
     for i in ([int(v) for v in sys.argv[1:]] or range(len(C))):emit(i,*C[i],man[i]['ins'],man[i]['outs'],sh);print('saved',i,flush=True)
     print('float weights',sum(FL))
