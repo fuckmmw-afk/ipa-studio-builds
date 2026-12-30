@@ -153,7 +153,8 @@ for (name, tw, th) in [("LiveSmall", 416, 312), ("LiveLarge", 640, 480), ("Sharp
             CVPixelBufferLockBaseAddress(out, .readOnly)
             let p = CVPixelBufferGetBaseAddress(out)!.assumingMemoryBound(to: UInt8.self), row = CVPixelBufferGetBytesPerRow(out)
             var s = 0
-            for y in 0..<300 { for x in 0..<400 { for c in 0..<3 { s += abs(Int(p[(y + 400) * row + (x + 600) * 4 + 2 - c]) - Int(want[(y * 400 + x) * 3 + c])) } } }
+            let at = try Quick.order(out)
+            for y in 0..<300 { for x in 0..<400 { for c in 0..<3 { s += abs(Int(p[(y + 400) * row + (x + 600) * 4 + at[c]]) - Int(want[(y * 400 + x) * 3 + c])) } } }
             CVPixelBufferUnlockBaseAddress(out, .readOnly)
             let mean = Double(s) / 360000
             print(name, "units", units.rawValue, "ms", Int(ms), "error", mean)

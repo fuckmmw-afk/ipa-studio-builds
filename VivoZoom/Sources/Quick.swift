@@ -37,10 +37,20 @@ enum Quick {
             }
         }
     }
+    struct Unknown: LocalizedError { let format: OSType; var errorDescription: String? { "Неизвестный формат картинки \(format)" } }
+    /// Byte offsets of red, green and blue: Core ML picks the layout itself.
+    static func order(_ b: CVPixelBuffer) throws -> [Int] {
+        switch CVPixelBufferGetPixelFormatType(b) {
+        case kCVPixelFormatType_32BGRA: return [2, 1, 0]
+        case kCVPixelFormatType_32ARGB: return [1, 2, 3]
+        case kCVPixelFormatType_32RGBA: return [0, 1, 2]
+        case let f: throw Unknown(format: f)
+        }
+    }
     static func infer(_ model: MLModel, _ x: CVPixelBuffer) throws -> CVPixelBuffer {
         let y = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: x)]))
-        guard let b = y.featureValue(for: "large")?.imageBufferValue, CVPixelBufferGetPixelFormatType(b) == kCVPixelFormatType_32BGRA,
-              CVPixelBufferGetWidth(b) == scale * CVPixelBufferGetWidth(x) else { throw Restore.Failure.badOutput }
+        guard let b = y.featureValue(for: "large")?.imageBufferValue, CVPixelBufferGetWidth(b) == scale * CVPixelBufferGetWidth(x) else { throw Restore.Failure.badOutput }
+        _ = try order(b)
         return b
     }
 
@@ -57,7 +67,7 @@ enum Quick {
         var done = 0
         for (r, top) in ys.enumerated() { for (c, left) in xs.enumerated() { try autoreleasepool {
             fill(input, src, w, h, left: left, top: top)
-            let out = try infer(input)
+            let out = try infer(input), at = try order(out)
             CVPixelBufferLockBaseAddress(out, .readOnly)
             defer { CVPixelBufferUnlockBaseAddress(out, .readOnly) }
             let p = CVPixelBufferGetBaseAddress(out)!.assumingMemoryBound(to: UInt8.self), row = CVPixelBufferGetBytesPerRow(out)
@@ -69,8 +79,8 @@ enum Quick {
                     // Later tiles fade in over the earlier ones.
                     let a = wy * (c == 0 ? 1 : rx[i])
                     for q in 0..<3 {
-                        let v = Float(s[i * 4 + 2 - q]), old = Float(d[i * 4 + q])
-                        d[i * 4 + q] = a >= 1 ? s[i * 4 + 2 - q] : UInt8(old + a * (v - old) + 0.5)
+                        let v = Float(s[i * 4 + at[q]]), old = Float(d[i * 4 + q])
+                        d[i * 4 + q] = a >= 1 ? s[i * 4 + at[q]] : UInt8(old + a * (v - old) + 0.5)
                     }
                     d[i * 4 + 3] = 255
                 }

@@ -176,7 +176,7 @@ final class Enhancer {
         let first = t.look == 1 || (t.look == 0 && frames >= 4) ? "Sharp" : "LiveSmall"
         let start = CACurrentMediaTime()
         var big = try pass(first, input, space, gpu: t.gpu) { progress($0 * 0.7) }
-        let sigma = [0: 0, 1: 2.0, 2: 0.8][t.fidelity] ?? 0
+        let sigma: Double = t.fidelity == 2 ? 0.8 : (t.fidelity == 1 ? 2 : 0)
         var fixed = 0.0
         if sigma > 0, let a = input.data?.assumingMemoryBound(to: UInt8.self), let b = big.data?.assumingMemoryBound(to: UInt8.self) {
             fixed = Quick.anchor(a, b, width: input.width, height: input.height, sigma: sigma)
