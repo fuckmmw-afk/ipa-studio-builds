@@ -4,7 +4,8 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct Tuning: Equatable {
-    var stretch = 3.0
+    /// Blur before the network, in real sensor pixels.
+    var soften = 0.67
     var amount = 1.0
 }
 
@@ -87,24 +88,28 @@ final class Enhancer {
         // Work in the photo's own RGB space, so wide colour survives.
         let own = image.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
         let space = own ?? CGColorSpace(name: CGColorSpace.displayP3)!
-        let long = Restore.canvas(longSide: max(image.width, image.height), digitalZoom: shot.digitalZoom, stretch: tuning.stretch)
+        let long = Restore.canvas(longSide: max(image.width, image.height), digitalZoom: shot.digitalZoom)
         let scale = Double(long) / Double(max(image.width, image.height))
         let w = Int((Double(image.width) * scale).rounded()), h = Int((Double(image.height) * scale).rounded())
         let input = try Self.context(w, h, space)
         input.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        let output = try Self.context(w, h, space)
-        guard let src = input.data?.assumingMemoryBound(to: UInt8.self), let dst = output.data?.assumingMemoryBound(to: UInt8.self)
+        let soft = try Self.context(w, h, space), output = try Self.context(w, h, space)
+        guard let src = input.data?.assumingMemoryBound(to: UInt8.self), let low = soft.data?.assumingMemoryBound(to: UInt8.self), let dst = output.data?.assumingMemoryBound(to: UInt8.self)
         else { throw Message("Не хватает памяти на такой кадр") }
 
+        // How far real pixels are actually stretched on this canvas.
+        let real = Double(min(max(image.width, image.height), 4032)) / max(1, shot.digitalZoom)
+        let sigma = tuning.soften * Double(long) / real
+        try Restore.soften(src, low, width: w, height: h, sigma: sigma)
         let net = try load()
         let infer = Restore.infer(net)
         var seconds = 0.0
-        let change = try Restore.run(src, dst, width: w, height: h, amount: Float(tuning.amount), infer: { x in
+        let change = try Restore.run(src, soft: low, dst, width: w, height: h, amount: Float(tuning.amount), infer: { x in
             let t = CACurrentMediaTime()
             defer { seconds += CACurrentMediaTime() - t }
             return try infer(x)
         }, progress: { p in DispatchQueue.main.async { progress(p) } })
-        withExtendedLifetime(input) {}
+        withExtendedLifetime((input, soft)) {}
 
         guard var result = output.makeImage() else { throw Message("Не удалось собрать результат") }
         if long > 4032 {
@@ -129,8 +134,8 @@ final class Enhancer {
 
         let info = String(format: "%@ · %d×%d · %.1f с (модель %.1f с)\nСреднее изменение %.1f из 255", shot.title, result.width, result.height,
                           CACurrentMediaTime() - begin, seconds, change)
-        journal.log("enhance.done", String(format: "in=%dx%d digital=%.2f canvas=%dx%d stretch=%.1f amount=%.2f model=%.2f total=%.2f change=%.2f",
-                    image.width, image.height, shot.digitalZoom, w, h, tuning.stretch, tuning.amount, seconds, CACurrentMediaTime() - begin, change))
+        journal.log("enhance.done", String(format: "in=%dx%d digital=%.2f canvas=%dx%d stretch=%.2f soften=%.2f box=%d amount=%.2f model=%.2f total=%.2f change=%.2f",
+                    image.width, image.height, shot.digitalZoom, w, h, Double(long) / real, tuning.soften, Restore.box(sigma), tuning.amount, seconds, CACurrentMediaTime() - begin, change))
         return Enhanced(before: UIImage(cgImage: image, scale: 1, orientation: orientation),
                         after: UIImage(cgImage: result, scale: 1, orientation: orientation), data: file as Data, info: info)
     }

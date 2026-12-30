@@ -150,8 +150,10 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         let size = photo.resolvedSettings.photoDimensions
         queue.async {
             let z = self.pendingZoom
-            journal.log("capture.end", "\(size.width)x\(size.height) bytes=\(data.count) exifZoom=\(Enhancer.digitalZoom(data))")
-            self.finish(.success(Shot(data: data, digitalZoom: z.digital, title: String(format: "%.1f×", z.total))))
+            // Past 2x the sensor switches to its full-resolution crop, so the photo itself knows the true upscale better.
+            let exif = Enhancer.digitalZoom(data)
+            journal.log("capture.end", "\(size.width)x\(size.height) bytes=\(data.count) exifZoom=\(exif)")
+            self.finish(.success(Shot(data: data, digitalZoom: exif > 1 ? exif : z.digital, title: String(format: "%.1f×", z.total))))
         }
     }
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings, error: Error?) {

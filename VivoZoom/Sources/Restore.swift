@@ -1,3 +1,4 @@
+import Accelerate
 import CoreML
 import Foundation
 
@@ -39,8 +40,9 @@ enum Restore {
 
     typealias Infer = ([MLMultiArray]) throws -> [MLMultiArray]
 
-    /// `src` and `dst` are RGBX, `width * 4` bytes per row. Returns mean absolute change in 0...255 units.
-    static func run(_ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>, width: Int, height: Int,
+    /// All buffers are RGBX, `width * 4` bytes per row. The network sees `soft`; `amount` blends from `src` to its result.
+    /// Returns mean absolute change against `src` in 0...255 units.
+    static func run(_ src: UnsafePointer<UInt8>, soft: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>, width: Int, height: Int,
                     amount: Float, infer: Infer, progress: (Double) -> Void = { _ in }) throws -> Double {
         let xs = try origins(width), ys = try origins(height)
         let cx = coverage(xs, width), cy = coverage(ys, height)
@@ -63,7 +65,7 @@ enum Restore {
                         let p = a.dataPointer.assumingMemoryBound(to: Float16.self)
                         let map = (0..<tile).map { mirror(left + $0, width) * 4 }
                         for j in 0..<tile {
-                            let line = src + mirror(top + j, height) * width * 4
+                            let line = soft + mirror(top + j, height) * width * 4
                             for i in 0..<tile {
                                 let q = line + map[i], o = j * s[2] + i * s[3]
                                 p[o] = table[Int(q[0])]
@@ -105,13 +107,14 @@ enum Restore {
             let shift = min(tile, next - top)
             acc.withUnsafeMutableBufferPointer { buf in
                 for j in 0..<shift where top + j >= 0 && top + j < height {
-                    let y = top + j, wy = amount * 255 / cy[y]
-                    let a = src + y * width * 4, b = dst + y * width * 4
+                    let y = top + j, wy = 255 / cy[y]
+                    let a = src + y * width * 4, s = soft + y * width * 4, b = dst + y * width * 4
                     for x in 0..<width {
                         let w = wy / cx[x]
                         for c in 0..<3 {
                             let old = a[x * 4 + c]
-                            let v = UInt8(max(0, min(255, Float(old) + buf[j * row + x * 3 + c] * w)).rounded())
+                            let new = Float(s[x * 4 + c]) + buf[j * row + x * 3 + c] * w
+                            let v = UInt8(max(0, min(255, Float(old) + amount * (new - Float(old)))).rounded())
                             total += abs(Int(v) - Int(old))
                             b[x * 4 + c] = v
                         }
@@ -125,6 +128,17 @@ enum Restore {
             }
         }
         return Double(total) / Double(width * height * 3)
+    }
+
+    /// iPhone photos arrive sharpened, and the network leaves sharp-looking input alone. A slight blur
+    /// (`sigma` in canvas pixels) removes halos and noise, then the network rebuilds the edges.
+    static func box(_ sigma: Double) -> Int { max(1, Int((6 * sigma * sigma + 1).squareRoot().rounded())) }
+    static func soften(_ src: UnsafeMutablePointer<UInt8>, _ dst: UnsafeMutablePointer<UInt8>, width: Int, height: Int, sigma: Double) throws {
+        let size = UInt32(2 * box(sigma) - 1)
+        guard size > 1 else { memcpy(dst, src, width * height * 4); return }
+        var a = vImage_Buffer(data: src, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width * 4)
+        var b = vImage_Buffer(data: dst, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width * 4)
+        guard vImageTentConvolve_ARGB8888(&a, &b, nil, 0, 0, size, size, nil, vImage_Flags(kvImageEdgeExtend)) == kvImageNoError else { throw Failure.badOutput }
     }
 
     static func infer(_ model: MLModel) -> Infer {
@@ -142,7 +156,7 @@ enum Restore {
 
     /// The network was trained on enlarged zoom crops: it ignores sharp input and works best when
     /// real detail is stretched about 3x. Returns the long side of the working canvas.
-    static func canvas(longSide: Int, digitalZoom: Double, stretch: Double) -> Int {
+    static func canvas(longSide: Int, digitalZoom: Double, stretch: Double = 3) -> Int {
         let real = Double(min(longSide, 4032)) / max(1, digitalZoom)
         return Int(min(8064, max(1088, real * stretch)).rounded())
     }

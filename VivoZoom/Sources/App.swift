@@ -27,8 +27,8 @@ struct RootView: View {
     @StateObject private var camera = Camera()
     @Environment(\.scenePhase) private var phase
     @AppStorage("enabled") private var enabled = true
-    @AppStorage("stretch") private var stretch = 3.0
-    @AppStorage("amount") private var amount = 1.0
+    @AppStorage("soften") private var soften = 0.67
+    @AppStorage("strength") private var amount = 1.0
     @AppStorage("full") private var full = false
     @AppStorage("autosave") private var autosave = false
     @State private var shot: Shot?
@@ -85,7 +85,7 @@ struct RootView: View {
         }
         .statusBarHidden()
         .fullScreenCover(isPresented: Binding(get: { shot != nil }, set: { if !$0 { shot = nil } }), onDismiss: { camera.start() }) {
-            if let shot { ReviewView(shot: shot, enhance: enabled, tuning: Tuning(stretch: stretch, amount: amount), autosave: autosave) }
+            if let shot { ReviewView(shot: shot, enhance: enabled, tuning: Tuning(soften: soften, amount: amount), autosave: autosave) }
         }
         .sheet(isPresented: $settings) { SettingsView() }
         .onAppear {
@@ -130,14 +130,13 @@ struct RootView: View {
 }
 
 struct TuningControls: View {
-    @Binding var stretch: Double
+    @Binding var soften: Double
     @Binding var amount: Double
     var body: some View {
-        Picker("Обработка", selection: $stretch) {
-            Text("Мягко").tag(2.5)
-            Text("Норма").tag(3.0)
-            Text("Сильно").tag(4.0)
-            Text("Макс").tag(6.0)
+        Picker("Обработка", selection: $soften) {
+            Text("Детали").tag(0.53)
+            Text("Норма").tag(0.67)
+            Text("Чисто").tag(0.81)
         }.pickerStyle(.segmented)
         HStack {
             Text("Сила").font(.footnote)
@@ -174,7 +173,7 @@ struct ReviewView: View {
                 Picker("Вид", selection: $after) { Text("До").tag(false); Text("После").tag(true) }.pickerStyle(.segmented)
             }
             Text(note.isEmpty ? (result?.info ?? (busy ? "Обработка…" : "")) : note).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
-            TuningControls(stretch: $tuning.stretch, amount: $tuning.amount).disabled(busy)
+            TuningControls(soften: $tuning.soften, amount: $tuning.amount).disabled(busy)
             Button(result == nil ? "Улучшить" : "Обработать заново") { process() }
                 .buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(busy || applied == tuning)
         }
@@ -264,8 +263,8 @@ struct ZoomableImage: UIViewRepresentable {
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("enabled") private var enabled = true
-    @AppStorage("stretch") private var stretch = 3.0
-    @AppStorage("amount") private var amount = 1.0
+    @AppStorage("soften") private var soften = 0.67
+    @AppStorage("strength") private var amount = 1.0
     @AppStorage("full") private var full = false
     @AppStorage("autosave") private var autosave = false
     var body: some View {
@@ -273,8 +272,8 @@ struct SettingsView: View {
             Form {
                 Section {
                     Toggle("Улучшать зум", isOn: $enabled)
-                    TuningControls(stretch: $stretch, amount: $amount)
-                } footer: { Text("Если разницы почти не видно, выбери «Сильно» или «Макс». Если появляется лишняя текстура, выбери «Мягко».") }
+                    TuningControls(soften: $soften, amount: $amount)
+                } footer: { Text("«Детали» сохраняет больше мелкой фактуры, «Чисто» сильнее убирает рваные края и шум. Если картинка кажется искусственной, уменьши силу.") }
                 Section {
                     Toggle("Снимать в 48 Мп", isOn: $full)
                     Toggle("Сохранять сразу", isOn: $autosave)

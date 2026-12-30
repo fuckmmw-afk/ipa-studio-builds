@@ -17,7 +17,7 @@ for value in [Float16(0), Float16(0.125)] {
     for (tw, th) in [(900, 720), (512, 512), (1301, 517)] {
         let src = [UInt8](repeating: 100, count: tw * th * 4)
         var dst = [UInt8](repeating: 0, count: src.count)
-        let change = try Restore.run(src, &dst, width: tw, height: th, amount: 1, infer: { inputs in
+        let change = try Restore.run(src, soft: src, &dst, width: tw, height: th, amount: 1, infer: { inputs in
             try inputs.map { x in
                 let y = try MLMultiArray(shape: x.shape, dataType: .float16)
                 let p = y.dataPointer.assumingMemoryBound(to: Float16.self)
@@ -34,15 +34,24 @@ print("tiling ok")
 precondition(Restore.canvas(longSide: 4032, digitalZoom: 5, stretch: 3) == 2419)
 precondition(Restore.canvas(longSide: 8064, digitalZoom: 1.25, stretch: 3) == 8064)
 
+precondition(Restore.box(0.67 * 3) == 5 && Restore.box(0) == 1)
+var raw = photo, soft = photo
+try Restore.soften(&raw, &soft, width: w, height: h, sigma: 0.67 * 3)
+let expectedSoft = try rgbx("Tests/soft.rgb")
+var worst = 0
+for i in soft.indices { worst = max(worst, abs(Int(soft[i]) - Int(expectedSoft[i]))) }
+print("soften worst", worst)
+precondition(worst <= 2)
+
 let url = try MLModel.compileModel(at: URL(fileURLWithPath: "Models/ZoomUNet.mlpackage"))
 for units in [MLComputeUnits.cpuOnly, .cpuAndNeuralEngine] {
     let config = MLModelConfiguration()
     config.computeUnits = units
     let model = try MLModel(contentsOf: url, configuration: config)
     var dst = [UInt8](repeating: 0, count: photo.count)
-    _ = try Restore.run(photo, &dst, width: w, height: h, amount: 1, infer: Restore.infer(model))
+    _ = try Restore.run(photo, soft: expectedSoft, &dst, width: w, height: h, amount: 1, infer: Restore.infer(model))
     let start = Date()
-    let change = try Restore.run(photo, &dst, width: w, height: h, amount: 1, infer: Restore.infer(model))
+    let change = try Restore.run(photo, soft: expectedSoft, &dst, width: w, height: h, amount: 1, infer: Restore.infer(model))
     let seconds = Date().timeIntervalSince(start)
     var sum = 0, far = 0
     for i in dst.indices { let d = abs(Int(dst[i]) - Int(expected[i])); sum += d; if d > 16 { far += 1 } }
