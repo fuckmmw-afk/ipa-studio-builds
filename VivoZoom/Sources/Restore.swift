@@ -3,7 +3,7 @@ import CoreML
 import Foundation
 
 /// Runs the zoom restoration network over a whole RGBA8 image in overlapping tiles.
-/// The network returns a residual, so pixels it does not touch stay byte-identical.
+/// Only fine detail is taken from the network, broad tone and colour stay as in the source.
 enum Restore {
     static let tile = 544
     static let margin = 16      // mirrored border, hides zero padding of the convolutions
@@ -53,6 +53,7 @@ enum Restore {
         }
         var table = [Float16](repeating: 0, count: 256)
         for i in 0..<256 { table[i] = Float16(Float(i) / 255) }
+        var delta = [Float](repeating: 0, count: tile * tile * 3)
         var total = 0
         var done = 0
 
@@ -82,16 +83,25 @@ enum Restore {
                         let p = y.dataPointer.assumingMemoryBound(to: Float16.self)
                         let lo = max(0, -left), hi = min(tile, width - left)
                         var check: Float = 0
+                        // Whole correction against `src`, without its broad part: the network shifts colours.
+                        let map = (0..<tile).map { mirror(left + $0, width) * 4 }
+                        for j in 0..<tile {
+                            let at = mirror(top + j, height) * width * 4, a = src + at, b = soft + at
+                            for c in 0..<3 {
+                                for i in 0..<tile {
+                                    let v = Float(p[c * s[1] + j * s[2] + i * s[3]])
+                                    check += v
+                                    delta[(c * tile + j) * tile + i] = v + (Float(b[map[i] + c]) - Float(a[map[i] + c])) / 255
+                                }
+                            }
+                        }
+                        Detail.highpass(&delta, tile, tile)
                         acc.withUnsafeMutableBufferPointer { buf in
                             for j in 0..<tile where top + j >= 0 && top + j < height {
                                 let wy = window[j]
                                 for i in lo..<hi {
-                                    let w = wy * window[i], o = j * s[2] + i * s[3], d = j * row + (left + i) * 3
-                                    let c0 = Float(p[o]), c1 = Float(p[o + s[1]]), c2 = Float(p[o + 2 * s[1]])
-                                    check += c0 + c1 + c2
-                                    buf[d] += w * c0
-                                    buf[d + 1] += w * c1
-                                    buf[d + 2] += w * c2
+                                    let w = wy * window[i], d = j * row + (left + i) * 3
+                                    for c in 0..<3 { buf[d + c] += w * delta[(c * tile + j) * tile + i] }
                                 }
                             }
                         }
@@ -108,13 +118,12 @@ enum Restore {
             acc.withUnsafeMutableBufferPointer { buf in
                 for j in 0..<shift where top + j >= 0 && top + j < height {
                     let y = top + j, wy = 255 / cy[y]
-                    let a = src + y * width * 4, s = soft + y * width * 4, b = dst + y * width * 4
+                    let a = src + y * width * 4, b = dst + y * width * 4
                     for x in 0..<width {
                         let w = wy / cx[x]
                         for c in 0..<3 {
                             let old = a[x * 4 + c]
-                            let new = Float(s[x * 4 + c]) + buf[j * row + x * 3 + c] * w
-                            let v = UInt8(max(0, min(255, Float(old) + amount * (new - Float(old)))).rounded())
+                            let v = UInt8(max(0, min(255, Float(old) + amount * w * buf[j * row + x * 3 + c])).rounded())
                             total += abs(Int(v) - Int(old))
                             b[x * 4 + c] = v
                         }

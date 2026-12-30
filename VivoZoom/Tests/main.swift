@@ -12,22 +12,24 @@ func rgbx(_ path: String) throws -> [UInt8] {
 let w = 900, h = 720
 let photo = try rgbx("Tests/photo.rgb"), expected = try rgbx("Tests/expected.rgb")
 
-// Tiling with a fake network: a constant residual must come out constant, without seams.
-for value in [Float16(0), Float16(0.125)] {
-    for (tw, th) in [(900, 720), (512, 512), (1301, 517)] {
-        let src = [UInt8](repeating: 100, count: tw * th * 4)
+// Tiling with fake networks. A constant shift is a colour shift and must vanish; fine texture must be
+// amplified evenly, without seams.
+func like(_ x: MLMultiArray, _ f: (Float) -> Float) throws -> MLMultiArray {
+    let y = try MLMultiArray(shape: x.shape, dataType: .float16)
+    let p = y.dataPointer.assumingMemoryBound(to: Float16.self), q = x.dataPointer.assumingMemoryBound(to: Float16.self)
+    for i in 0..<y.count { p[i] = Float16(f(Float(q[i]))) }
+    return y
+}
+for (tw, th) in [(900, 720), (640, 512), (1301, 517)] {
+    var src = [UInt8](repeating: 255, count: tw * th * 4)
+    for y in 0..<th { for x in 0..<tw { for c in 0..<3 { src[(y * tw + x) * 4 + c] = (x + y) % 2 == 0 ? 80 : 120 } } }
+    for gain in [Float(0), 0.5] {
+        let want = src.enumerated().map { i, v in i % 4 == 3 ? 255 : Float(v) + gain * (Float(v) - 100) }
         var dst = [UInt8](repeating: 0, count: src.count)
-        let change = try Restore.run(src, soft: src, &dst, width: tw, height: th, amount: 1, infer: { inputs in
-            try inputs.map { x in
-                let y = try MLMultiArray(shape: x.shape, dataType: .float16)
-                let p = y.dataPointer.assumingMemoryBound(to: Float16.self)
-                for i in 0..<y.count { p[i] = value }
-                return y
-            }
-        })
-        let want = UInt8((100 + Float(value) * 255).rounded())
-        for i in dst.indices { precondition(dst[i] == (i % 4 == 3 ? 255 : want), "seam \(tw)x\(th) at \(i): \(dst[i])") }
-        precondition(abs(change - Double(want - 100)) < 1e-6)
+        _ = try Restore.run(src, soft: src, &dst, width: tw, height: th, amount: 1, infer: { try $0.map { try like($0) { 0.1 + gain * ($0 - 100 / 255) } } })
+        for i in dst.indices { precondition(abs(Float(dst[i]) - want[i]) <= 1, "restore seam \(tw)x\(th) at \(i): \(dst[i])") }
+        _ = try Detail.run(src, &dst, width: tw, height: th, amount: 1, infer: { try like($0) { $0 + 0.1 + gain * ($0 - 100 / 255) } })
+        for i in dst.indices { precondition(abs(Float(dst[i]) - want[i]) <= 1, "detail seam \(tw)x\(th) at \(i): \(dst[i])") }
     }
 }
 print("tiling ok")
@@ -58,4 +60,31 @@ for units in [MLComputeUnits.cpuOnly, .cpuAndNeuralEngine] {
     let mean = Double(sum) / Double(w * h * 3)
     print("units", units.rawValue, "change", change, "error", mean, "far", far, "seconds per tile", seconds / 4)
     precondition(change > 2 && mean < 0.1 && far == 0)
+}
+
+// Diffusion stage, one tile against the PyTorch reference.
+let folder = "Models/"
+let compiled = try (0..<6).map { try MLModel.compileModel(at: URL(fileURLWithPath: folder + "Detail\($0).mlpackage")) }
+var crop = [UInt8](repeating: 255, count: 640 * 480 * 4)
+for y in 0..<480 { for x in 0..<640 { for c in 0..<3 { crop[(y * 640 + x) * 4 + c] = photo[((y + 100) * w + x + 130) * 4 + c] } } }
+let ref = [UInt8](try Data(contentsOf: URL(fileURLWithPath: "Tests/detail.rgb")))
+precondition(ref.count == 640 * 480 * 3)
+for units in [MLComputeUnits.cpuOnly, .cpuAndGPU, .cpuAndNeuralEngine] {
+    let config = MLModelConfiguration()
+    config.computeUnits = units
+    do {
+        let start = Date()
+        let net = try Detail(plan: URL(fileURLWithPath: folder + "DetailPlan.json"), models: compiled.map { try MLModel(contentsOf: $0, configuration: config) })
+        let loaded = Date()
+        var dst = [UInt8](repeating: 0, count: crop.count)
+        let change = try Detail.run(crop, &dst, width: 640, height: 480, amount: 1, infer: net.predict)
+        var sum = 0
+        for i in 0..<(640 * 480) { for c in 0..<3 { sum += abs(Int(dst[i * 4 + c]) - Int(ref[i * 3 + c])) } }
+        let mean = Double(sum) / Double(ref.count)
+        print("detail units", units.rawValue, "load", loaded.timeIntervalSince(start), "tile", Date().timeIntervalSince(loaded), "change", change, "error", mean)
+        if units == .cpuOnly { precondition(change > 1 && mean < 1.5) }
+    } catch {
+        print("detail units", units.rawValue, "failed:", error)
+        precondition(units != .cpuOnly)
+    }
 }

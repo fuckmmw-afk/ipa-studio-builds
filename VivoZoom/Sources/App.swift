@@ -28,7 +28,11 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("enabled") private var enabled = true
     @AppStorage("soften") private var soften = 0.67
-    @AppStorage("strength") private var amount = 1.0
+    @AppStorage("cosmetic") private var amount = 0.8
+    @AppStorage("invent") private var invent = 1.8
+    @AppStorage("inventAmount") private var inventAmount = 1.0
+    @AppStorage("inventFrom") private var inventFrom = 1.2
+    @AppStorage("neural") private var neural = false
     @AppStorage("full") private var full = false
     @AppStorage("autosave") private var autosave = false
     @State private var shot: Shot?
@@ -85,7 +89,7 @@ struct RootView: View {
         }
         .statusBarHidden()
         .fullScreenCover(isPresented: Binding(get: { shot != nil }, set: { if !$0 { shot = nil } }), onDismiss: { camera.start() }) {
-            if let shot { ReviewView(shot: shot, enhance: enabled, tuning: Tuning(soften: soften, amount: amount), autosave: autosave) }
+            if let shot { ReviewView(shot: shot, enhance: enabled, tuning: Tuning(soften: soften, amount: amount, invent: shot.digitalZoom >= inventFrom - 0.02 ? invent : 0, inventAmount: inventAmount, neural: neural), autosave: autosave) }
         }
         .sheet(isPresented: $settings) { SettingsView() }
         .onAppear {
@@ -129,6 +133,24 @@ struct RootView: View {
     }
 }
 
+struct InventControls: View {
+    @Binding var invent: Double
+    @Binding var amount: Double
+    var body: some View {
+        Picker("Дорисовка ИИ", selection: $invent) {
+            Text("Выкл").tag(0.0)
+            Text("Смело").tag(1.2)
+            Text("Норма").tag(1.8)
+            Text("Тонко").tag(2.4)
+        }.pickerStyle(.segmented)
+        HStack {
+            Text("Дорисовка").font(.footnote)
+            Slider(value: $amount, in: 0.2...1.5, step: 0.1)
+            Text("\(Int((amount * 100).rounded()))%").font(.footnote.monospacedDigit()).frame(width: 48, alignment: .trailing)
+        }.disabled(invent == 0)
+    }
+}
+
 struct TuningControls: View {
     @Binding var soften: Double
     @Binding var amount: Double
@@ -139,8 +161,8 @@ struct TuningControls: View {
             Text("Чисто").tag(0.81)
         }.pickerStyle(.segmented)
         HStack {
-            Text("Сила").font(.footnote)
-            Slider(value: $amount, in: 0.2...1.5, step: 0.1)
+            Text("Косметика").font(.footnote)
+            Slider(value: $amount, in: 0...1.5, step: 0.1)
             Text("\(Int((amount * 100).rounded()))%").font(.footnote.monospacedDigit()).frame(width: 48, alignment: .trailing)
         }
     }
@@ -173,9 +195,14 @@ struct ReviewView: View {
                 Picker("Вид", selection: $after) { Text("До").tag(false); Text("После").tag(true) }.pickerStyle(.segmented)
             }
             Text(note.isEmpty ? (result?.info ?? (busy ? "Обработка…" : "")) : note).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
+            InventControls(invent: $tuning.invent, amount: $tuning.inventAmount).disabled(busy)
             TuningControls(soften: $tuning.soften, amount: $tuning.amount).disabled(busy)
-            Button(result == nil ? "Улучшить" : "Обработать заново") { process() }
-                .buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(busy || applied == tuning)
+            if busy {
+                Button("Остановить") { Enhancer.shared.cancel() }.buttonStyle(.bordered)
+            } else {
+                Button(result == nil ? "Улучшить" : "Обработать заново") { process() }
+                    .buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(applied == tuning)
+            }
         }
         .padding().background(Color.black.ignoresSafeArea())
         .onAppear {
@@ -183,14 +210,17 @@ struct ReviewView: View {
             original = UIImage(data: shot.data)
             if enhance { process() }
         }
+        .onDisappear { Enhancer.shared.cancel(); UIApplication.shared.isIdleTimerDisabled = false }
     }
     private func process() {
         busy = true
         progress = 0
         note = ""
+        UIApplication.shared.isIdleTimerDisabled = true
         let t = tuning
         Enhancer.shared.run(shot, t, progress: { progress = $0 }) { r in
             busy = false
+            UIApplication.shared.isIdleTimerDisabled = false
             switch r {
             case .success(let e):
                 let first = result == nil
@@ -264,7 +294,11 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("enabled") private var enabled = true
     @AppStorage("soften") private var soften = 0.67
-    @AppStorage("strength") private var amount = 1.0
+    @AppStorage("cosmetic") private var amount = 0.8
+    @AppStorage("invent") private var invent = 1.8
+    @AppStorage("inventAmount") private var inventAmount = 1.0
+    @AppStorage("inventFrom") private var inventFrom = 1.2
+    @AppStorage("neural") private var neural = false
     @AppStorage("full") private var full = false
     @AppStorage("autosave") private var autosave = false
     var body: some View {
@@ -272,8 +306,18 @@ struct SettingsView: View {
             Form {
                 Section {
                     Toggle("Улучшать зум", isOn: $enabled)
+                    InventControls(invent: $invent, amount: $inventAmount)
+                    Picker("Включать сама", selection: $inventFrom) {
+                        Text("Всегда").tag(1.0)
+                        Text("От 10×").tag(1.2)
+                        Text("От 16×").tag(2.0)
+                        Text("От 24×").tag(3.0)
+                    }
+                    Toggle("Считать на Neural Engine", isOn: $neural)
+                } header: { Text("Дорисовка ИИ") } footer: { Text("Stable Diffusion придумывает мелкие детали, которых на снимке не видно. «Смело» фантазирует больше и работает быстрее, «Тонко» держится ближе к снимку. Надписи и лица может исказить. На малом зуме кадр большой, и обработка заметно дольше. Если на видеочипе медленно, попробуй Neural Engine.") }
+                Section {
                     TuningControls(soften: $soften, amount: $amount)
-                } footer: { Text("«Детали» сохраняет больше мелкой фактуры, «Чисто» сильнее убирает рваные края и шум. Если картинка кажется искусственной, уменьши силу.") }
+                } header: { Text("Косметика") } footer: { Text("Маленькая сеть, чистит края. «Детали» сохраняет больше мелкой фактуры, «Чисто» сильнее убирает рваные края и шум. Если картинка кажется искусственной, уменьши силу.") }
                 Section {
                     Toggle("Снимать в 48 Мп", isOn: $full)
                     Toggle("Сохранять сразу", isOn: $autosave)
