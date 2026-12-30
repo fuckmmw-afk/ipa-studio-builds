@@ -24,6 +24,11 @@ def mat(x,c,s):  # -> base name of (x-c)/s
         else:parts.append((k,v))
     if len(parts)==1 and parts[0][1].dim()==0 and parts[0][1]==1 and b.dim()==0 and b.abs()<1e-7:return parts[0][0]
     return new('lin',x=[p[0] for p in parts],k=[p[1] for p in parts],b=b)
+def centred(x):  # like real, but any bias stays outside: a large one would drown the signal in an FP16 convolution
+    (k,a),=x.t.items();a=sc(a)
+    if k in virt or a.dim():
+        s=a.abs().max();return mat(x,x.b,s),s,sc(x.b)
+    return k,a,sc(x.b)
 def real(x):  # single real base with scalar coef -> (name,coef,bias)
     (k,a),=x.t.items();a=sc(a);b=sc(x.b)
     if k in virt or a.dim() or b.dim():
@@ -86,8 +91,8 @@ def fold(net,x0,st):
             b=ap(xb)+(0 if B is None else B.double().reshape(1,-1,1,1))
             if not x.t:r=L({},b)
             else:
-                k,s,bb=real(x)
-                if list(x.t)[0]!=k:b=ap(0*s+bb)+(0 if B is None else B.double().reshape(1,-1,1,1))
+                k,s,bb=centred(x)
+                if list(x.t)[0]!=k:b=ap(bb)+(0 if B is None else B.double().reshape(1,-1,1,1))
                 wn=a['weight'][0];q=dict(op='conv',x=k,W=(net.p,wn),strides=G('strides'),groups=g);v=f'v{len(virt)}';virt[v]=q;r=L({v:s},b)
         elif t=='pad':
             assert G('mode')=='constant';k,s,b=real(x);r=L({new('pad',x=k,pad=G('pad'),value=float((float(G('constant_val'))-b)/s)):s},b)

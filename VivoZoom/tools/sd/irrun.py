@@ -1,4 +1,5 @@
 from fold import *;import time
+BI=[]
 class W:
     def __init__(s):s.p=None
     def __call__(s,r):
@@ -13,6 +14,7 @@ def run(IR,out,rgb,half=True,watch=None,chk=None):
     for i,q in enumerate(IR):
         o=q['op'];x=[E[k] for k in use(q)];X=x[0]
         if o=='conv':
+            BI.append((float(X.mean((0,2,3)).abs().max()/max(1e-6,float(X.std()))),float((X.mean((0,2,3)).abs()/(X.std((0,2,3))+.05)).max()),q['out']))
             g=q['gain'].float();b=q['bias'].float();k=w(q['W']);n=k.shape[0];r=F.conv2d(X,k*g.expand(1,n,1,1).reshape(n,1,1,1) if g.dim() else k*g,h(b.reshape(-1).expand(n).contiguous()),q['strides'],0,1,q['groups'])
         elif o=='lin':
             r=0
