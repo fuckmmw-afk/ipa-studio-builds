@@ -1,0 +1,301 @@
+import AVFoundation
+import Photos
+import PhotosUI
+import SwiftUI
+
+@main
+struct VivoZoomApp: App {
+    var body: some Scene { WindowGroup { RootView().preferredColorScheme(.dark).tint(.yellow) } }
+}
+
+final class PreviewView: UIView {
+    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+}
+struct Viewfinder: UIViewRepresentable {
+    let session: AVCaptureSession
+    func makeUIView(context: Context) -> PreviewView {
+        let v = PreviewView()
+        let layer = v.layer as! AVCaptureVideoPreviewLayer
+        layer.videoGravity = .resizeAspect
+        layer.session = session
+        return v
+    }
+    func updateUIView(_ view: PreviewView, context: Context) {}
+}
+
+struct RootView: View {
+    @StateObject private var camera = Camera()
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("enabled") private var enabled = true
+    @AppStorage("stretch") private var stretch = 3.0
+    @AppStorage("amount") private var amount = 1.0
+    @AppStorage("full") private var full = false
+    @AppStorage("autosave") private var autosave = false
+    @State private var shot: Shot?
+    @State private var picked: PhotosPickerItem?
+    @State private var settings = false
+    @State private var busy = false
+    @State private var pinch: Double?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 14) {
+                HStack {
+                    Button { settings = true } label: { Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44) }
+                    Spacer()
+                    Toggle(isOn: $enabled) { Text("Улучшать зум") }.toggleStyle(.button).buttonStyle(.bordered)
+                }.padding(.horizontal)
+                Viewfinder(session: camera.session)
+                    .aspectRatio(3 / 4, contentMode: .fit)
+                    .overlay(alignment: .bottom) {
+                        Text(String(format: "%.1f×", camera.total)).font(.headline.monospacedDigit())
+                            .padding(.horizontal, 12).padding(.vertical, 6).background(.black.opacity(0.5), in: Capsule()).padding(10)
+                    }
+                    .overlay { if busy { ProgressView().controlSize(.large) } }
+                    .gesture(MagnificationGesture()
+                        .onChanged { v in let base = pinch ?? camera.zoom; pinch = base; camera.setZoom(base * v) }
+                        .onEnded { _ in pinch = nil })
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach([1.0, 4, 6, 8, 10, 15, 20, 30, 40], id: \.self) { z in
+                            let on = abs(camera.total - z) < 0.05
+                            Button("\(Int(z))×") { camera.setTotal(z) }
+                                .font(.subheadline.weight(.semibold)).padding(.horizontal, 13).padding(.vertical, 9)
+                                .foregroundStyle(on ? .black : .white).background(on ? Color.yellow : Color.white.opacity(0.14), in: Capsule())
+                        }
+                    }.padding(.horizontal)
+                }.disabled(busy)
+                Slider(value: Binding(get: { log(max(1, camera.zoom)) }, set: { camera.setZoom(exp($0)) }), in: 0...max(0.01, log(camera.limit)))
+                    .padding(.horizontal).disabled(!camera.ready || busy)
+                message
+                Spacer(minLength: 0)
+                HStack {
+                    PhotosPicker(selection: $picked, matching: .images, preferredItemEncoding: .current) {
+                        Image(systemName: "photo.on.rectangle").font(.title2).frame(width: 60, height: 60)
+                    }.accessibilityLabel("Улучшить фото из галереи")
+                    Spacer()
+                    Button(action: take) {
+                        Circle().fill(.white).padding(6).overlay(Circle().strokeBorder(.white, lineWidth: 3)).frame(width: 76, height: 76)
+                    }.disabled(!camera.ready || busy).opacity(camera.ready && !busy ? 1 : 0.4).accessibilityLabel("Снять")
+                    Spacer()
+                    Color.clear.frame(width: 60, height: 60)
+                }.padding(.horizontal, 24).padding(.bottom, 8)
+            }
+        }
+        .statusBarHidden()
+        .fullScreenCover(isPresented: Binding(get: { shot != nil }, set: { if !$0 { shot = nil } }), onDismiss: { camera.start() }) {
+            if let shot { ReviewView(shot: shot, enhance: enabled, tuning: Tuning(stretch: stretch, amount: amount), autosave: autosave) }
+        }
+        .sheet(isPresented: $settings) { SettingsView() }
+        .onAppear {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            let info = Bundle.main.infoDictionary
+            journal.log("app.open", "v=\(info?["CFBundleShortVersionString"] ?? "?") iOS=\(UIDevice.current.systemVersion)")
+            camera.start()
+            Enhancer.shared.warmUp()
+        }
+        .onChange(of: phase) { p in
+            if p == .active, shot == nil { camera.start() } else if p == .background { camera.stop() }
+        }
+        .onChange(of: picked) { item in
+            guard let item else { return }
+            picked = nil
+            busy = true
+            Task { @MainActor in
+                defer { busy = false }
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self) else { throw Message("Не удалось открыть фото") }
+                    let z = Enhancer.digitalZoom(data)
+                    open(Shot(data: data, digitalZoom: z, title: z > 1.01 ? String(format: "Цифровой зум %.1f×", z) : "Из галереи"))
+                } catch { journal.error("pick", error); camera.error = error.localizedDescription }
+            }
+        }
+    }
+    @ViewBuilder private var message: some View {
+        if camera.denied {
+            Button("Разрешить доступ к камере") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
+        } else if let e = camera.error {
+            Button(e + " · Повторить") { camera.error = nil; camera.start() }.font(.footnote)
+        }
+    }
+    private func open(_ new: Shot) { camera.stop(); shot = new }
+    private func take() {
+        busy = true
+        camera.capture(full: full) { result in
+            busy = false
+            if case .success(let s) = result { open(s) }
+        }
+    }
+}
+
+struct TuningControls: View {
+    @Binding var stretch: Double
+    @Binding var amount: Double
+    var body: some View {
+        Picker("Обработка", selection: $stretch) {
+            Text("Мягко").tag(2.5)
+            Text("Норма").tag(3.0)
+            Text("Сильно").tag(4.0)
+            Text("Макс").tag(6.0)
+        }.pickerStyle(.segmented)
+        HStack {
+            Text("Сила").font(.footnote)
+            Slider(value: $amount, in: 0.2...1.5, step: 0.1)
+            Text("\(Int((amount * 100).rounded()))%").font(.footnote.monospacedDigit()).frame(width: 48, alignment: .trailing)
+        }
+    }
+}
+
+struct ReviewView: View {
+    let shot: Shot
+    let enhance: Bool
+    @State var tuning: Tuning
+    let autosave: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var applied: Tuning?
+    @State private var result: Enhanced?
+    @State private var original: UIImage?
+    @State private var after = true
+    @State private var progress = 0.0
+    @State private var busy = false
+    @State private var note = ""
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Button { dismiss() } label: { Label("Камера", systemImage: "chevron.left") }
+                Spacer()
+                Button { save() } label: { Label("Сохранить", systemImage: "square.and.arrow.down") }.disabled(busy)
+            }
+            ZoomableImage(image: after ? (result?.after ?? original) : original)
+                .overlay { if busy { ProgressView(value: progress).padding(40).frame(maxHeight: .infinity, alignment: .bottom) } }
+            if result != nil {
+                Picker("Вид", selection: $after) { Text("До").tag(false); Text("После").tag(true) }.pickerStyle(.segmented)
+            }
+            Text(note.isEmpty ? (result?.info ?? (busy ? "Обработка…" : "")) : note).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
+            TuningControls(stretch: $tuning.stretch, amount: $tuning.amount).disabled(busy)
+            Button(result == nil ? "Улучшить" : "Обработать заново") { process() }
+                .buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(busy || applied == tuning)
+        }
+        .padding().background(Color.black.ignoresSafeArea())
+        .onAppear {
+            guard original == nil else { return }
+            original = UIImage(data: shot.data)
+            if enhance { process() }
+        }
+    }
+    private func process() {
+        busy = true
+        progress = 0
+        note = ""
+        let t = tuning
+        Enhancer.shared.run(shot, t, progress: { progress = $0 }) { r in
+            busy = false
+            switch r {
+            case .success(let e):
+                let first = result == nil
+                result = e
+                applied = t
+                after = true
+                if autosave && first { save() }
+            case .failure(let e): note = e.localizedDescription
+            }
+        }
+    }
+    private func save() {
+        let data = after ? (result?.data ?? shot.data) : shot.data
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async { note = "Разреши доступ к Фото в Настройках" }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+            }) { ok, error in
+                if let error { journal.error("save", error) }
+                DispatchQueue.main.async { note = ok ? "Сохранено в Фото" : (error?.localizedDescription ?? "Не удалось сохранить") }
+            }
+        }
+    }
+}
+
+/// Pinch and pan. Keeps the position when the image is swapped, so before and after line up.
+struct ZoomableImage: UIViewRepresentable {
+    let image: UIImage?
+    final class View: UIScrollView, UIScrollViewDelegate {
+        let picture = UIImageView()
+        private var fitted = CGSize.zero
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            delegate = self
+            minimumZoomScale = 1
+            maximumZoomScale = 12
+            showsVerticalScrollIndicator = false
+            showsHorizontalScrollIndicator = false
+            contentInsetAdjustmentBehavior = .never
+            picture.contentMode = .scaleAspectFit
+            addSubview(picture)
+            let tap = UITapGestureRecognizer(target: self, action: #selector(toggle(_:)))
+            tap.numberOfTapsRequired = 2
+            addGestureRecognizer(tap)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if bounds.size != fitted {
+                fitted = bounds.size
+                zoomScale = 1
+                picture.frame = CGRect(origin: .zero, size: fitted)
+                contentSize = fitted
+            }
+        }
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
+        @objc private func toggle(_ g: UITapGestureRecognizer) {
+            if zoomScale > 1.01 { setZoomScale(1, animated: true); return }
+            let p = g.location(in: picture), s = CGSize(width: bounds.width / 4, height: bounds.height / 4)
+            zoom(to: CGRect(x: p.x - s.width / 2, y: p.y - s.height / 2, width: s.width, height: s.height), animated: true)
+        }
+    }
+    func makeUIView(context: Context) -> View { View() }
+    func updateUIView(_ view: View, context: Context) { if view.picture.image !== image { view.picture.image = image } }
+}
+
+struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("enabled") private var enabled = true
+    @AppStorage("stretch") private var stretch = 3.0
+    @AppStorage("amount") private var amount = 1.0
+    @AppStorage("full") private var full = false
+    @AppStorage("autosave") private var autosave = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("Улучшать зум", isOn: $enabled)
+                    TuningControls(stretch: $stretch, amount: $amount)
+                } footer: { Text("Если разницы почти не видно, выбери «Сильно» или «Макс». Если появляется лишняя текстура, выбери «Мягко».") }
+                Section {
+                    Toggle("Снимать в 48 Мп", isOn: $full)
+                    Toggle("Сохранять сразу", isOn: $autosave)
+                } footer: { Text("48 Мп может дать больше деталей днём на 4–8×, но в темноте добавит шум.") }
+                Section { NavigationLink("Лог") { LogView() } }
+            }
+            .navigationTitle("Настройки").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Готово") { dismiss() } }
+        }
+    }
+}
+
+struct LogView: View {
+    @State private var text = ""
+    var body: some View {
+        ScrollView { Text(text.isEmpty ? "Пусто" : text).font(.caption2.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding() }
+            .navigationTitle("Лог")
+            .toolbar {
+                Button { UIPasteboard.general.string = text } label: { Image(systemName: "doc.on.doc") }.accessibilityLabel("Копировать")
+                Button { journal.clear(); text = "" } label: { Image(systemName: "trash") }.accessibilityLabel("Очистить")
+            }
+            .onAppear { text = journal.text() }
+    }
+}

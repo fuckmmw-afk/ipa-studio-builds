@@ -1,0 +1,27 @@
+name: Vivo Zoom
+on:
+  push:
+    branches: [zoom-unet]
+    paths: ['VivoZoom/**', '.github/workflows/vivo-zoom.yml']
+permissions:
+  contents: read
+concurrency:
+  group: vivo-zoom-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, sparse-checkout: VivoZoom }
+      - run: cd VivoZoom && xcrun swiftc -O Tests/main.swift Sources/Restore.swift -o "$RUNNER_TEMP/check" && "$RUNNER_TEMP/check"
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, sparse-checkout: VivoZoom }
+      - run: VivoZoom/build.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: VivoCamera-unsigned, path: VivoZoom/dist/VivoCamera.ipa, if-no-files-found: error }

@@ -1,0 +1,1 @@
+Как получена `Models/ZoomUNet.mlpackage`: `collapse.py` сворачивает целочисленную эмуляцию VivoGAN в 28 обычных свёрток, `layers.py` нормирует веса, `emit.py` пишет FP16 Core ML (работает и на Linux). Каждый скрипт принимает рабочую папку, где лежит `m/VivoGAN/{model.mlmodel,weights/weight.bin}` и `pb/coremltools/proto`. Среднее расхождение с исходной моделью около 0,1 из 255.
