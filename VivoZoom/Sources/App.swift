@@ -35,8 +35,21 @@ struct RootView: View {
     @AppStorage("gpu") private var gpu = false
     @AppStorage("burst") private var burst = 12
     @AppStorage("fidelity") private var fidelity = 2
+    @AppStorage("fast") private var fast = true
+    @AppStorage("look") private var look = 0
+    @AppStorage("early") private var early = true
     @AppStorage("full") private var full = false
     @AppStorage("autosave") private var autosave = false
+    @AppStorage("live") private var live = true
+    @AppStorage("liveFrom") private var liveFrom = 15.0
+    @AppStorage("liveDepth") private var liveDepth = 6
+    @AppStorage("liveAmount") private var liveAmount = 1.0
+    @AppStorage("liveQuality") private var liveQuality = 0
+    @AppStorage("liveGPU") private var liveGPU = false
+    @State private var takes: [Take] = []
+    @State private var step = ""
+    @State private var raw = false
+    @GestureState private var peek = false
     @State private var shot: Shot?
     @State private var picked: PhotosPickerItem?
     @State private var settings = false
@@ -50,18 +63,24 @@ struct RootView: View {
                 HStack {
                     Button { settings = true } label: { Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44) }
                     Spacer()
+                    Button("Проба RAW", action: probe).buttonStyle(.bordered).disabled(!camera.ready || busy)
                     Toggle(isOn: $enabled) { Text("Улучшать зум") }.toggleStyle(.button).buttonStyle(.bordered)
                 }.padding(.horizontal)
                 Viewfinder(session: camera.session)
                     .aspectRatio(3 / 4, contentMode: .fit)
+                    .overlay { LiveOverlay(live: camera.live).opacity(peek ? 0 : 1) }
+                    .overlay(alignment: .top) { LiveBadge(live: camera.live) }
                     .overlay(alignment: .bottom) {
                         Text(String(format: "%.1f×", camera.total)).font(.headline.monospacedDigit())
                             .padding(.horizontal, 12).padding(.vertical, 6).background(.black.opacity(0.5), in: Capsule()).padding(10)
                     }
-                    .overlay { if busy { ProgressView().controlSize(.large) } }
+                    .overlay { if busy { VStack(spacing: 12) { ProgressView().controlSize(.large); if !step.isEmpty { Text(step).font(.headline).padding(10).background(.black.opacity(0.6), in: Capsule()) } } } }
                     .gesture(MagnificationGesture()
                         .onChanged { v in let base = pinch ?? camera.zoom; pinch = base; camera.setZoom(base * v) }
                         .onEnded { _ in pinch = nil })
+                    .simultaneousGesture(LongPressGesture(minimumDuration: 0.25).sequenced(before: DragGesture(minimumDistance: 0)).updating($peek) { v, on, _ in
+                        if case .second(true, _) = v { on = true }
+                    })
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
                         ForEach([1.0, 4, 6, 8, 10, 15, 20, 30, 40], id: \.self) { z in
@@ -91,13 +110,16 @@ struct RootView: View {
         }
         .statusBarHidden()
         .fullScreenCover(isPresented: Binding(get: { shot != nil }, set: { if !$0 { shot = nil } }), onDismiss: { camera.start() }) {
-            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu, burst: burst > 0, fidelity: fidelity), autosave: autosave) }
+            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu, fast: fast, look: look, burst: burst > 0, fidelity: fidelity), autosave: autosave) }
         }
         .sheet(isPresented: $settings) { SettingsView() }
+        .fullScreenCover(isPresented: $raw, onDismiss: { takes = []; camera.start() }) { ProbeView(takes: takes) }
+        .onChange(of: setup) { _ in configure() }
         .onAppear {
             UIDevice.current.beginGeneratingDeviceOrientationNotifications()
             let info = Bundle.main.infoDictionary
             journal.log("app.open", "v=\(info?["CFBundleShortVersionString"] ?? "?") iOS=\(UIDevice.current.systemVersion)")
+            configure()
             camera.start()
             warmUp()
         }
@@ -125,7 +147,24 @@ struct RootView: View {
             Button(e + " · Повторить") { camera.error = nil; camera.start() }.font(.footnote)
         }
     }
+    private struct Setup: Equatable { var live: LiveTuning; var early: Int }
+    private var setup: Setup {
+        Setup(live: LiveTuning(on: live, from: liveFrom, depth: liveDepth, amount: liveAmount, quality: liveQuality, gpu: liveGPU), early: enabled && early ? burst : 0)
+    }
+    private func configure() { camera.configure(setup.live, early: setup.early) }
+    private func probe() {
+        busy = true
+        camera.probe(say: { step = $0 }) { all in
+            busy = false
+            step = ""
+            guard !all.isEmpty else { camera.error = "Проба не удалась, подробности в логе"; return }
+            takes = all
+            camera.stop()
+            raw = true
+        }
+    }
     private func warmUp() {
+        if fast { if enabled { Enhancer.shared.warmQuick(gpu: gpu) }; return }
         Enhancer.shared.warmUp(detail: enabled && invent > 0 ? (gpu ? .cpuAndGPU : .cpuAndNeuralEngine) : nil)
     }
     private func open(_ new: Shot) { camera.stop(); shot = new }
@@ -134,6 +173,33 @@ struct RootView: View {
         camera.capture(full: full, burst: enabled ? burst : 0) { result in
             busy = false
             if case .success(let s) = result { open(s) }
+        }
+    }
+}
+
+struct LiveBadge: View {
+    @ObservedObject var live: Live
+    var body: some View {
+        if live.rate > 0 {
+            Text("ИИ \(Int(live.rate.rounded())) к/с").font(.caption.monospacedDigit()).padding(.horizontal, 10).padding(.vertical, 5).background(.black.opacity(0.5), in: Capsule()).padding(8)
+        }
+    }
+}
+struct EnginePicker: View {
+    @Binding var fast: Bool
+    var body: some View {
+        Picker("Движок", selection: $fast) { Text("Быстрый").tag(true); Text("Stable Diffusion").tag(false) }.pickerStyle(.segmented)
+    }
+}
+struct FastControls: View {
+    @Binding var look: Int
+    @Binding var amount: Double
+    var body: some View {
+        Picker("Характер", selection: $look) { Text("Сам").tag(0); Text("Фактура").tag(1); Text("Чисто").tag(2) }.pickerStyle(.segmented)
+        HStack {
+            Text("Сила").font(.footnote)
+            Slider(value: Binding(get: { min(1, amount) }, set: { amount = $0 }), in: 0.2...1, step: 0.1)
+            Text("\(Int((min(1, amount) * 100).rounded()))%").font(.footnote.monospacedDigit()).frame(width: 48, alignment: .trailing)
         }
     }
 }
@@ -211,10 +277,12 @@ struct ReviewView: View {
                 Picker("Вид", selection: $after) { Text("До").tag(false); Text("После").tag(true) }.pickerStyle(.segmented)
             }
             Text(note.isEmpty ? (result?.info ?? (busy ? (progress == 0 ? "Готовлю нейросеть… После установки это до минуты, один раз" : "Обработка…") : "Оригинал без обработки. Улучшить можно кнопкой")) : note).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
-            InventControls(invent: $tuning.invent, amount: $tuning.inventAmount).disabled(busy)
-            FidelityPicker(fidelity: $tuning.fidelity).disabled(busy || tuning.invent == 0)
+            EnginePicker(fast: $tuning.fast).disabled(busy)
+            if tuning.fast { FastControls(look: $tuning.look, amount: $tuning.inventAmount).disabled(busy) }
+            else { InventControls(invent: $tuning.invent, amount: $tuning.inventAmount).disabled(busy) }
+            FidelityPicker(fidelity: $tuning.fidelity).disabled(busy || (!tuning.fast && tuning.invent == 0))
             if !shot.frames.isEmpty { Toggle("Серия кадров (\(shot.frames.count))", isOn: $tuning.burst).font(.footnote).disabled(busy) }
-            TuningControls(soften: $tuning.soften, amount: $tuning.amount).disabled(busy)
+            if !tuning.fast { TuningControls(soften: $tuning.soften, amount: $tuning.amount).disabled(busy) }
             if busy {
                 Button("Остановить") { Enhancer.shared.cancel() }.buttonStyle(.bordered)
             } else {
@@ -319,11 +387,15 @@ struct SettingsView: View {
     @AppStorage("gpu") private var gpu = false
     @AppStorage("burst") private var burst = 12
     @AppStorage("fidelity") private var fidelity = 2
+    @AppStorage("fast") private var fast = true
+    @AppStorage("look") private var look = 0
+    @AppStorage("early") private var early = true
     @AppStorage("full") private var full = false
     @AppStorage("autosave") private var autosave = false
     var body: some View {
         NavigationStack {
             Form {
+                LiveControls()
                 Section {
                     Picker("Серия кадров", selection: $burst) {
                         Text("Выкл").tag(0)
@@ -331,13 +403,15 @@ struct SettingsView: View {
                         Text("12").tag(12)
                         Text("20").tag(20)
                     }
-                } header: { Text("Съёмка") } footer: { Text("На зуме больше 8× камера снимает серию и складывает её в один кадр: уходит шум, проступает настоящая фактура. Чем больше кадров, тем чище, но дольше держать телефон ровно.") }
+                    Toggle("Кадры заранее", isOn: $early).disabled(burst == 0)
+                } header: { Text("Съёмка") } footer: { Text("На зуме больше 8× камера снимает серию и складывает её в один кадр: уходит шум, проступает настоящая фактура. Чем больше кадров, тем чище, но дольше держать телефон ровно. «Кадры заранее»: серия копится, пока ты целишься, и снимок делается сразу.") }
                 Section {
                     FidelityPicker(fidelity: $fidelity)
                 } header: { Text("Верность камере") } footer: { Text("«Как в жизни»: нейросеть добавляет только то, что мельче разрешения камеры, надписи и номера не трогает. «Фантазия»: рисует смелее, но может исказить буквы и сделать картинку пластиковой.") }
                 Section {
                     Toggle("Улучшать зум", isOn: $enabled)
-                    InventControls(invent: $invent, amount: $inventAmount)
+                    EnginePicker(fast: $fast)
+                    if fast { FastControls(look: $look, amount: $inventAmount) } else { InventControls(invent: $invent, amount: $inventAmount) }
                     Picker("Включать сама", selection: $inventFrom) {
                         Text("Всегда").tag(1.0)
                         Text("От 10×").tag(1.2)
@@ -346,10 +420,10 @@ struct SettingsView: View {
                         Text("От 24×").tag(3.0)
                     }
                     Toggle("Считать на видеочипе", isOn: $gpu)
-                } header: { Text("Дорисовка ИИ") } footer: { Text("Stable Diffusion придумывает мелкие детали, которых на снимке не видно. «Смело» прорисовывает больше всего и работает быстрее, «Мягко» спокойнее. До 8× телефон снимает чётко без растягивания, там обработка только портит фактуру. После установки нейросеть один раз готовится до минуты.") }
-                Section {
+                } header: { Text("Дорисовка ИИ") } footer: { Text("«Быстрый»: маленькие сети, которые не ломают надписи. «Фактура» рисует больше мелочей, «Чисто» спокойнее. Stable Diffusion придумывает мелкие детали, которых на снимке не видно. «Смело» прорисовывает больше всего и работает быстрее, «Мягко» спокойнее. До 8× телефон снимает чётко без растягивания, там обработка только портит фактуру. После установки нейросеть один раз готовится до минуты.") }
+                if !fast { Section {
                     TuningControls(soften: $soften, amount: $amount)
-                } header: { Text("Косметика") } footer: { Text("Маленькая сеть, чистит края. «Детали» сохраняет больше мелкой фактуры, «Чисто» сильнее убирает рваные края и шум. Если картинка кажется искусственной, уменьши силу.") }
+                } header: { Text("Косметика") } footer: { Text("Маленькая сеть, чистит края. «Детали» сохраняет больше мелкой фактуры, «Чисто» сильнее убирает рваные края и шум. Если картинка кажется искусственной, уменьши силу.") } }
                 Section {
                     Toggle("Снимать в 48 Мп", isOn: $full)
                     Toggle("Сохранять сразу", isOn: $autosave)

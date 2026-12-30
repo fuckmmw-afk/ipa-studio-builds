@@ -28,6 +28,12 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
     private var round = 0
     private var collected: (() -> Void)?
     private var wanted = false
+    // Frames kept while aiming, so the shutter does not have to wait for them.
+    private var ring: [Frame] = []
+    private var ringAt = 0.0
+    private var aim = (digital: 1.0, native: 1.0, count: 0)
+    let live = Live()
+    private var tuning = LiveTuning()
     private var pendingZoom = (digital: 1.0, total: 1.0)
     private var completion: ((Result<Shot, Error>) -> Void)?
 
@@ -69,16 +75,35 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
         queue.async {
             if !self.session.isRunning { self.session.startRunning() }
             let on = self.session.isRunning
-            DispatchQueue.main.async { self.ready = on && self.wanted; if !on { self.error = "Камера занята другим приложением" } }
+            DispatchQueue.main.async { self.ready = on && self.wanted; self.refresh(); if !on { self.error = "Камера занята другим приложением" } }
         }
     }
     func stop() {
         wanted = false
         ready = false
+        refresh()
         queue.async { if self.session.isRunning { self.session.stopRunning() } }
+    }
+    /// `early`: how many frames to keep ready, 0 = shoot the burst after the shutter.
+    func configure(_ t: LiveTuning, early: Int) {
+        tuning = t
+        aimCount = early
+        refresh()
+    }
+    private var aimCount = 0
+    /// Tells the frame queue and the viewfinder about the current zoom. Main thread.
+    private func refresh() {
+        let native = max(1, Double(lens?.device.activeFormat.secondaryNativeResolutionZoomFactors.last ?? 1))
+        let next = (digital: zoom, native: native, count: ready ? aimCount : 0)
+        frameQueue.async {
+            if next.digital != self.aim.digital || next.count != self.aim.count || next.native != self.aim.native { self.ring = [] }
+            self.aim = next
+        }
+        live.update(tuning, total: total, running: ready)
     }
     func choose(_ lens: Lens, zoom start: Double = 1) {
         ready = false
+        refresh()
         error = nil
         queue.async {
             do {
@@ -128,6 +153,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
     func setZoom(_ value: Double) {
         zoom = min(limit, max(1, value))
         let z = zoom
+        refresh()
         queue.async { if let d = self.input?.device { self.apply(z, d) } }
     }
     /// Zoom relative to the main camera, switching to the longest lens that can do it.
@@ -154,23 +180,62 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
         missing = 0
         then?()
     }
+    /// Sensor frame reduced to `w` x `h`, RGBA8 in Display P3.
+    private func render(_ pixels: CVPixelBuffer, _ w: Int, _ h: Int, _ p: UnsafeMutableRawPointer) {
+        let image = CIImage(cvPixelBuffer: pixels)
+        context.render(image.samplingLinear().transformed(by: CGAffineTransform(scaleX: CGFloat(w) / image.extent.width, y: CGFloat(h) / image.extent.height)),
+                       toBitmap: p, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
+    }
+    private func frame(_ pixels: CVPixelBuffer, side: Int) -> Frame {
+        let W = CVPixelBufferGetWidth(pixels), H = CVPixelBufferGetHeight(pixels), k = min(1, Double(side) / Double(max(W, H)))
+        let w = Int((Double(W) * k).rounded()), h = Int((Double(H) * k).rounded())
+        frameNote = "\(W)x\(H) -> \(w)x\(h)"
+        var data = Data(count: w * h * 4)
+        data.withUnsafeMutableBytes { render(pixels, w, h, $0.baseAddress!) }
+        return Frame(width: w, height: h, data: data)
+    }
+    private static func side(_ digital: Double, _ native: Double) -> Int { min(2400, Int(2 * 4032 / (digital / native))) }
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard missing > 0, collected != nil, let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
+        guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
         autoreleasepool {
-            let image = CIImage(cvPixelBuffer: pixels)
-            let long = max(image.extent.width, image.extent.height), k = min(1, CGFloat(frameSide) / long)
-            let w = Int((image.extent.width * k).rounded()), h = Int((image.extent.height * k).rounded())
-            if frameNote.isEmpty { frameNote = "\(Int(image.extent.width))x\(Int(image.extent.height)) -> \(w)x\(h)" }
-            var data = Data(count: w * h * 4)
-            data.withUnsafeMutableBytes { p in
-                context.render(image.samplingLinear().transformed(by: CGAffineTransform(scaleX: CGFloat(w) / image.extent.width, y: CGFloat(h) / image.extent.height)),
-                               toBitmap: p.baseAddress!, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
-                               format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
+            if missing > 0, collected != nil {
+                frames.append(frame(pixels, side: frameSide))
+                missing -= 1
+                if missing == 0 { finishFrames() }
+                return
             }
-            frames.append(Frame(width: w, height: h, data: data))
+            let now = CACurrentMediaTime()
+            // 15 per second are enough, more only warms the phone.
+            if aim.count > 0, aim.digital > aim.native * 1.15, now - ringAt > 0.06 {
+                ringAt = now
+                ring.append(frame(pixels, side: Self.side(aim.digital, aim.native)))
+                if ring.count > aim.count { ring.removeFirst(ring.count - aim.count) }
+            }
+            if let (w, h) = live.wants(real: 4032 * aim.native / aim.digital) {
+                let W = CVPixelBufferGetWidth(pixels), H = CVPixelBufferGetHeight(pixels)
+                guard abs(Double(W) / Double(H) - 4.0 / 3) < 0.02 else { return }
+                var data = [UInt8](repeating: 255, count: w * h * 4)
+                data.withUnsafeMutableBytes { render(pixels, w, h, $0.baseAddress!) }
+                live.feed(data, w, h)
+            }
         }
-        missing -= 1
-        if missing == 0 { finishFrames() }
+    }
+    /// Shoots the same scene in several ways, see `Probe`.
+    func probe(say: @escaping (String) -> Void, done: @escaping ([Take]) -> Void) {
+        guard ready, completion == nil, let device = lens?.device else { done([]); return }
+        let z = zoom, native = max(1, Double(device.activeFormat.secondaryNativeResolutionZoomFactors.last ?? 1))
+        live.update(tuning, total: 0, running: false)
+        queue.async {
+            guard self.session.isRunning, let c = self.output.connection(with: .video), c.isActive else { DispatchQueue.main.async { done([]) }; return }
+            if c.isVideoOrientationSupported { c.videoOrientation = .landscapeRight }
+            let wait = DispatchSemaphore(value: 0)
+            self.collect(12, side: Self.side(z, native)) { wait.signal() }
+            _ = wait.wait(timeout: .now() + 3)
+            let frames = self.frameQueue.sync { () -> [Frame] in defer { self.frames = [] }; return self.frames }
+            let takes = Probe(session: self.session, output: self.output, device: device, zoom: z, frames: frames) { t in DispatchQueue.main.async { say(t) } }.run()
+            DispatchQueue.main.async { self.refresh(); done(takes) }
+        }
     }
     func capture(full: Bool, burst: Int, done: @escaping (Result<Shot, Error>) -> Void) {
         guard ready, completion == nil else { return }
@@ -190,18 +255,29 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
             self.pendingZoom = info
             let codec: AVVideoCodecType = self.output.availablePhotoCodecTypes.contains(.hevc) ? .hevc : .jpeg
             let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: codec])
-            settings.photoQualityPrioritization = .quality
             if let size = Self.dimensions(device, full: full) { settings.maxPhotoDimensions = size }
             journal.log("capture.begin", String(format: "total=%.1f digital=%.2f size=%d", info.total, info.digital, settings.maxPhotoDimensions.width))
             let native = max(1, Double(device.activeFormat.secondaryNativeResolutionZoomFactors.last ?? 1))
             let count = info.digital > native * 1.15 && self.video.connection(with: .video)?.isActive == true ? burst : 0
+            // The burst brings the detail, the photo only light and colour: no need for the slow processing.
+            settings.photoQualityPrioritization = count > 0 ? .balanced : .quality
+            let begin = CACurrentMediaTime()
+            let early = count > 0 ? self.frameQueue.sync { () -> Int in
+                guard self.ring.count >= max(4, count / 2), self.aim.digital == info.digital else { return 0 }
+                self.frames = self.ring; self.ring = []
+                return self.frames.count
+            } : 0
+            if early > 0 {
+                journal.log("burst.early", "\(early) \(self.frameNote)")
+                self.output.capturePhoto(with: settings, delegate: self)
+                return
+            }
             guard count > 0 else {
                 self.frameQueue.async { self.frames = [] }
                 self.output.capturePhoto(with: settings, delegate: self)
                 return
             }
-            let begin = CACurrentMediaTime()
-            self.collect(count, side: min(2400, Int(2 * 4032 / (info.digital / native)))) {
+            self.collect(count, side: Self.side(info.digital, native)) {
                 journal.log("burst.taken", String(format: "%d из %d, %@, %.2f с", self.frames.count, count, self.frameNote, CACurrentMediaTime() - begin))
                 self.queue.async {
                     guard self.session.isRunning, connection.isActive else { self.fail(Message("Камера прервана, повтори съёмку")); return }

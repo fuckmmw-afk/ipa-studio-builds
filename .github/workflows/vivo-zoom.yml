@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false, sparse-checkout: VivoZoom }
-      - run: cd VivoZoom && xcrun swiftc -O Tests/main.swift Sources/Restore.swift Sources/Detail.swift Sources/Burst.swift Sources/Fidelity.swift -o "$RUNNER_TEMP/check" && "$RUNNER_TEMP/check"
+      - run: cd VivoZoom && xcrun swiftc -O Tests/main.swift Sources/Restore.swift Sources/Detail.swift Sources/Burst.swift Sources/Fidelity.swift Sources/Stack.swift Sources/Quick.swift -o "$RUNNER_TEMP/check" && "$RUNNER_TEMP/check"
   build:
     runs-on: macos-latest
     permissions: { contents: write }

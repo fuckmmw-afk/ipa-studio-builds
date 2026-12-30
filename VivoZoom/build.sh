@@ -7,6 +7,7 @@ xcodebuild -quiet -project VivoZoom.xcodeproj -target VivoZoom -configuration Re
   COMPILER_INDEX_STORE_ENABLE=NO CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
 app="$out/build/Release-iphoneos/VivoCamera.app"
 test -x "$app/VivoCamera"; test -d "$app/ZoomUNet.mlmodelc"; test -s "$app/Assets.car"; test -s "$app/DetailPlan.json"
+for m in LiveSmall LiveLarge Sharp; do test -d "$app/$m.mlmodelc"; done
 for i in 0 1 2 3 4 5; do test -d "$app/Detail$i.mlmodelc"; done
 rm -rf "$out/Payload" dist; mkdir -p "$out/Payload" dist
 cp -R "$app" "$out/Payload/"

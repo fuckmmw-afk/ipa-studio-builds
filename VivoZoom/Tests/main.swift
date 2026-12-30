@@ -113,6 +113,71 @@ do {
     precondition(bits[(2 * 32 + 5) * 4] > 200 && bits[(20 * 32 + 5) * 4] < 50 && bits[(2 * 32 + 25) * 4] < 50, "frames are flipped")
 }
 
+// Small x4 networks: tiling with a fake one, then each against its PyTorch reference (a 400x300 cut).
+func enlarge(_ x: CVPixelBuffer) throws -> CVPixelBuffer {
+    let tw = CVPixelBufferGetWidth(x), th = CVPixelBufferGetHeight(x), y = try Quick.buffer(tw * 4, th * 4)
+    CVPixelBufferLockBaseAddress(x, []); CVPixelBufferLockBaseAddress(y, [])
+    let p = CVPixelBufferGetBaseAddress(x)!.assumingMemoryBound(to: UInt8.self), q = CVPixelBufferGetBaseAddress(y)!.assumingMemoryBound(to: UInt8.self)
+    let a = CVPixelBufferGetBytesPerRow(x), b = CVPixelBufferGetBytesPerRow(y)
+    for j in 0..<th * 4 { for i in 0..<tw * 4 { for c in 0..<4 { q[j * b + i * 4 + c] = p[j / 4 * a + i / 4 * 4 + c] } } }
+    CVPixelBufferUnlockBaseAddress(x, []); CVPixelBufferUnlockBaseAddress(y, [])
+    return y
+}
+for (tw, th) in [(900, 720), (416, 312), (400, 296)] {
+    let src = (0..<tw * th * 4).map { i in i % 4 == 3 ? UInt8(255) : photo[(i / 4 / tw * w + i / 4 % tw) * 4 + i % 4] }
+    var big = [UInt8](repeating: 0, count: tw * th * 64)
+    try Quick.run(src, &big, width: tw, height: th, tile: 416, 312, infer: enlarge)
+    for y in 0..<th * 4 { for x in 0..<tw * 4 { for c in 0..<4 { precondition(abs(Int(big[(y * tw * 4 + x) * 4 + c]) - Int(src[(y / 4 * tw + x / 4) * 4 + c])) <= 1, "quick seam \(tw)x\(th) at \(x),\(y)") } } }
+    // A colour shift must be pulled back to the camera.
+    var off = big.enumerated().map { i, v in i % 4 == 0 ? UInt8(max(0, Int(v) - 12)) : v }
+    Quick.anchor(src, &off, width: tw, height: th, sigma: 0.8)
+    var s = 0
+    for i in stride(from: 0, to: off.count, by: 4) { s += abs(Int(off[i]) - Int(big[i])) }
+    print("anchor left", Double(s) / Double(off.count / 4))
+    precondition(Double(s) / Double(off.count / 4) < 1.5)
+}
+for (name, tw, th) in [("LiveSmall", 416, 312), ("LiveLarge", 640, 480), ("Sharp", 416, 312)] {
+    let compiled = try MLModel.compileModel(at: URL(fileURLWithPath: "Models/\(name).mlpackage"))
+    let want = [UInt8](try Data(contentsOf: URL(fileURLWithPath: "Tests/\(name).rgb")))
+    let input = try Quick.buffer(tw, th)
+    Quick.fill(input, Array(photo), w, h, left: 130, top: 100)
+    for units in [MLComputeUnits.cpuOnly, .cpuAndGPU, .cpuAndNeuralEngine] {
+        let config = MLModelConfiguration()
+        config.computeUnits = units
+        do {
+            let model = try MLModel(contentsOf: compiled, configuration: config)
+            var out = try Quick.infer(model, input)
+            let start = Date()
+            for _ in 0..<3 { out = try Quick.infer(model, input) }
+            let ms = Date().timeIntervalSince(start) / 3 * 1000
+            CVPixelBufferLockBaseAddress(out, .readOnly)
+            let p = CVPixelBufferGetBaseAddress(out)!.assumingMemoryBound(to: UInt8.self), row = CVPixelBufferGetBytesPerRow(out)
+            var s = 0
+            for y in 0..<300 { for x in 0..<400 { for c in 0..<3 { s += abs(Int(p[(y + 400) * row + (x + 600) * 4 + 2 - c]) - Int(want[(y * 400 + x) * 3 + c])) } } }
+            CVPixelBufferUnlockBaseAddress(out, .readOnly)
+            let mean = Double(s) / 360000
+            print(name, "units", units.rawValue, "ms", Int(ms), "error", mean)
+            precondition(units != .cpuOnly || mean < 1)
+        } catch { print(name, "units", units.rawValue, "failed:", error); precondition(units != .cpuOnly) }
+    }
+}
+do {
+    let stack = Stack(width: 416, height: 312, depth: 6)
+    var spread = [Double]()
+    for i in 0..<8 {
+        var f = [UInt8](repeating: 255, count: 416 * 312 * 4)
+        for y in 0..<312 { for x in 0..<416 { for c in 0..<3 {
+            f[(y * 416 + x) * 4 + c] = UInt8(min(255, max(0, Int(photo[((y + 60 + i * 2) * w + x + 60 + i * 3) * 4 + c]) + Int.random(in: -16...16))))
+        } } }
+        let start = Date(), (out, used) = stack.add(f), ms = Date().timeIntervalSince(start) * 1000
+        var s = 0.0
+        for y in 30..<280 { for x in 30..<380 { let d = Double(out[(y * 416 + x) * 4]) - Double(photo[((y + 60 + i * 2) * w + x + 60 + i * 3) * 4]); s += d * d } }
+        spread.append((s / 87500).squareRoot())
+        print("stack", i, "used", used, "ms", Int(ms), "rms", spread[i])
+    }
+    precondition(spread[7] < 0.6 * spread[0])
+}
+
 // Diffusion stage, one tile against the PyTorch reference.
 let folder = "Models/"
 let compiled = try (0..<6).map { try MLModel.compileModel(at: URL(fileURLWithPath: folder + "Detail\($0).mlpackage")) }

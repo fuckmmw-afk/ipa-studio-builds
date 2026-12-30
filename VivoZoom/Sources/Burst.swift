@@ -64,17 +64,22 @@ enum Burst {
     struct Affine {
         var a = 1.0, b = 0.0, c = 0.0, d = 0.0, e = 1.0, f = 0.0
         func at(_ x: Double, _ y: Double) -> (Double, Double) { (a * x + b * y + c, d * x + e * y + f) }
+        /// First `m`, then this one.
+        func after(_ m: Affine) -> Affine {
+            Affine(a: a * m.a + b * m.d, b: a * m.b + b * m.e, c: a * m.c + b * m.f + c,
+                   d: d * m.a + e * m.d, e: d * m.b + e * m.e, f: d * m.c + e * m.f + f)
+        }
     }
 
-    private static func pyramid(_ g: Gray) -> [Gray] {
+    static func pyramid(_ g: Gray) -> [Gray] {
         var all = [g]
         while max(all.last!.w, all.last!.h) > 180 { all.append(all.last!.half()) }
         return all.map { $0.band() }
     }
 
     /// Whole-image shift at the coarsest level by normalised correlation.
-    private static func coarse(_ r: Gray, _ f: Gray) -> (Int, Int, Double) {
-        let reach = max(r.w, r.h) / 5
+    private static func coarse(_ r: Gray, _ f: Gray, _ limit: Int) -> (Int, Int, Double) {
+        let reach = min(limit, max(r.w, r.h) / 5)
         var best = (0, 0, -1.0)
         for dy in -reach...reach { for dx in -reach...reach {
             var rf: Float = 0, rr: Float = 0, ff: Float = 0
@@ -90,9 +95,9 @@ enum Burst {
         return best
     }
 
-    static func align(_ r: [Gray], _ f: [Gray]) -> Affine? {
+    static func align(_ r: [Gray], _ f: [Gray], reach limit: Int = .max) -> Affine? {
         let top = r.count - 1
-        let start = coarse(r[top], f[top])
+        let start = coarse(r[top], f[top], limit)
         guard start.2 > 0.2 else { return nil }
         var m = Affine()
         m.c = Double(start.0); m.f = Double(start.1)
@@ -176,6 +181,32 @@ enum Burst {
         return now
     }
 
+    static func warp(_ source: UnsafePointer<UInt8>, _ w: Int, _ h: Int, _ m: Affine, _ warped: inout [Float], _ inside: inout [Bool]) {
+        let cx = Double(w) / 2, cy = Double(h) / 2
+        warped.withUnsafeMutableBufferPointer { d in inside.withUnsafeMutableBufferPointer { ok in
+            let d = d, ok = ok
+            DispatchQueue.concurrentPerform(iterations: h) { y in
+                for x in 0..<w {
+                    let q = m.at(Double(x) - cx, Double(y) - cy)
+                    let fx = q.0 + cx, fy = q.1 + cy
+                    guard fx >= 1, fy >= 1, fx < Double(w - 2), fy < Double(h - 2) else { continue }
+                    let ix = Int(fx), iy = Int(fy)
+                    let wx = cubic(Float(fx - Double(ix))), wy = cubic(Float(fy - Double(iy)))
+                    var v = SIMD3<Float>.zero
+                    for j in 0..<4 {
+                        let s = source + ((iy + j - 1) * w + ix - 1) * 4
+                        var row = SIMD3<Float>.zero
+                        for i in 0..<4 { row += wx[i] * SIMD3(Float(s[i * 4]), Float(s[i * 4 + 1]), Float(s[i * 4 + 2])) }
+                        v += wy[j] * row
+                    }
+                    let o = y * w + x
+                    d[o * 3] = v.x; d[o * 3 + 1] = v.y; d[o * 3 + 2] = v.z
+                    ok[o] = true
+                }
+            }
+        } }
+    }
+
     /// `photo` and every frame are RGBA8 of the same size. Writes the merged picture to `out`.
     static func merge(photo: UnsafePointer<UInt8>, count: Int, frame: (Int, (UnsafePointer<UInt8>) -> Void) throws -> Void, width w: Int, height h: Int, out: UnsafeMutablePointer<UInt8>) rethrows -> Report {
         let gray = Gray(rgba: photo, w, h)
@@ -187,29 +218,7 @@ enum Burst {
         for index in 0..<count { try frame(index) { source in
             guard let m = align(ref, pyramid(Gray(rgba: source, w, h))) else { return }
             var warped = [Float](repeating: 0, count: n * 3), inside = [Bool](repeating: false, count: n)
-            let cx = Double(w) / 2, cy = Double(h) / 2
-            warped.withUnsafeMutableBufferPointer { d in inside.withUnsafeMutableBufferPointer { ok in
-                let d = d, ok = ok
-                DispatchQueue.concurrentPerform(iterations: h) { y in
-                    for x in 0..<w {
-                        let q = m.at(Double(x) - cx, Double(y) - cy)
-                        let fx = q.0 + cx, fy = q.1 + cy
-                        guard fx >= 1, fy >= 1, fx < Double(w - 2), fy < Double(h - 2) else { continue }
-                        let ix = Int(fx), iy = Int(fy)
-                        let wx = cubic(Float(fx - Double(ix))), wy = cubic(Float(fy - Double(iy)))
-                        var v = SIMD3<Float>.zero
-                        for j in 0..<4 {
-                            let s = source + ((iy + j - 1) * w + ix - 1) * 4
-                            var row = SIMD3<Float>.zero
-                            for i in 0..<4 { row += wx[i] * SIMD3(Float(s[i * 4]), Float(s[i * 4 + 1]), Float(s[i * 4 + 2])) }
-                            v += wy[j] * row
-                        }
-                        let o = (y * w + x)
-                        d[o * 3] = v.x; d[o * 3 + 1] = v.y; d[o * 3 + 2] = v.z
-                        ok[o] = true
-                    }
-                }
-            } }
+            warp(source, w, h, m, &warped, &inside)
             // Bring the frame to the photo's tone, then see where the scene itself differs.
             for c in 0..<3 {
                 var s = 0.0, p = 0.0, q = 0.0, pq = 0.0, pp = 0.0

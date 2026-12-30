@@ -11,6 +11,10 @@ struct Tuning: Equatable {
     var invent = 1.3
     var inventAmount = 1.0
     var gpu = false
+    /// Fast engine: true = the small x4 networks, false = Stable Diffusion with cosmetics.
+    var fast = true
+    /// 0 picks by the burst, 1 texture (PLKSR), 2 clean (Real-ESRGAN).
+    var look = 0
     var burst = true
     /// 0: the model may redraw anything, 2: only what the camera could not resolve.
     var fidelity = 2
@@ -121,6 +125,83 @@ final class Enhancer {
         throw last
     }
     /// The first load compiles for the Neural Engine, so do it before the first photo.
+    private var small: [String: MLModel] = [:]
+    private func quick(_ name: String, gpu: Bool) throws -> MLModel {
+        let key = name + (gpu ? "g" : "n")
+        if let m = small[key] { return m }
+        guard let url = Bundle.main.url(forResource: name, withExtension: "mlmodelc") else { throw Message("В приложении нет модели \(name)") }
+        let config = MLModelConfiguration()
+        config.computeUnits = gpu ? .cpuAndGPU : .cpuAndNeuralEngine
+        let start = CACurrentMediaTime(), m = try MLModel(contentsOf: url, configuration: config)
+        journal.log("quick.ready", String(format: "%@ units=%d %.2f с", name, config.computeUnits.rawValue, CACurrentMediaTime() - start))
+        small[key] = m
+        return m
+    }
+    private func pass(_ name: String, _ src: CGContext, _ space: CGColorSpace, gpu: Bool, _ progress: (Double) -> Void = { _ in }) throws -> CGContext {
+        let big = try Self.context(src.width * 4, src.height * 4, space)
+        guard let a = src.data?.assumingMemoryBound(to: UInt8.self), let b = big.data?.assumingMemoryBound(to: UInt8.self) else { throw Message("Не хватает памяти на такой кадр") }
+        var last: Error?
+        for g in [gpu, !gpu] {
+            do {
+                let m = try quick(name, gpu: g)
+                try Quick.run(a, b, width: src.width, height: src.height, tile: 416, 312, infer: { try self.check(); return try Quick.infer(m, $0) }, progress: progress)
+                return big
+            } catch { try check(); journal.error("quick", error); last = error }
+        }
+        throw last!
+    }
+    static func picture(_ f: Frame) -> UIImage? {
+        guard let c = try? context(f.width, f.height, CGColorSpace(name: CGColorSpace.displayP3)!) else { return nil }
+        f.data.withUnsafeBytes { c.data!.copyMemory(from: $0.baseAddress!, byteCount: f.data.count) }
+        return c.makeImage().map { UIImage(cgImage: $0, scale: 1, orientation: .right) }
+    }
+    /// The fast engine over one frame, for the RAW comparison.
+    func sharpen(_ f: Frame) throws -> UIImage {
+        lock.lock(); stopped = false; lock.unlock()
+        return try queue.sync {
+            guard let image = Self.picture(f)?.cgImage else { throw Message("Не удалось прочитать кадр") }
+            let r = try fastDraw(image, long: max(f.width * 3 / 5, 416), out: f.width * 2, space: CGColorSpace(name: CGColorSpace.displayP3)!, Tuning(look: 1), frames: 8) { _ in }
+            return UIImage(cgImage: r.0, scale: 1, orientation: .right)
+        }
+    }
+    /// `long`: real pixels on the long side, what the network was trained to enlarge.
+    private func fastDraw(_ picture: CGImage, long: Int, out: Int, space: CGColorSpace, _ t: Tuning, frames: Int, _ progress: (Double) -> Void) throws -> (CGImage, String) {
+        let W = Double(picture.width), H = Double(picture.height), box = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let k = max(Double(long) / max(W, H), 416 / W, 312 / H)
+        func size(_ k: Double) -> CGRect { box.applying(CGAffineTransform(scaleX: (W * k).rounded(.up), y: (H * k).rounded(.up))) }
+        var r = size(k)
+        let input = try Self.context(Int(r.width), Int(r.height), space)
+        input.draw(picture, in: r)
+        // Texture out of a lone noisy photo would be texture out of noise.
+        let first = t.look == 1 || (t.look == 0 && frames >= 4) ? "Sharp" : "LiveSmall"
+        let start = CACurrentMediaTime()
+        var big = try pass(first, input, space, gpu: t.gpu) { progress($0 * 0.7) }
+        let sigma = [0: 0, 1: 2.0, 2: 0.8][t.fidelity] ?? 0
+        var fixed = 0.0
+        if sigma > 0, let a = input.data?.assumingMemoryBound(to: UInt8.self), let b = big.data?.assumingMemoryBound(to: UInt8.self) {
+            fixed = Quick.anchor(a, b, width: input.width, height: input.height, sigma: sigma)
+        }
+        let middle = CACurrentMediaTime()
+        var note = String(format: "%@ %dx%d %.2f с anchor=%.2f", first, input.width, input.height, middle - start, fixed)
+        // At long zoom one pass does not fill 12 Mp: the second one keeps the edges sharp.
+        if Double(max(big.width, big.height)) < Double(out) * 0.75, let half = big.makeImage() {
+            r = size(max(Double(out) / 4 / max(W, H), 416 / W, 312 / H))
+            let again = try Self.context(Int(r.width), Int(r.height), space)
+            again.draw(half, in: r)
+            big = try pass("LiveSmall", again, space, gpu: t.gpu) { progress(0.7 + $0 * 0.25) }
+            note += String(format: ", второй проход %dx%d %.2f с", again.width, again.height, CACurrentMediaTime() - middle)
+        }
+        guard let drawn = big.makeImage() else { throw Message("Не удалось собрать результат") }
+        r = size(Double(out) / max(W, H))
+        let final = try Self.context(Int(r.width), Int(r.height), space)
+        final.draw(drawn, in: r)
+        if t.inventAmount < 0.99 { final.setAlpha(1 - t.inventAmount); final.draw(picture, in: r) }
+        guard let result = final.makeImage() else { throw Message("Не удалось собрать результат") }
+        return (result, note)
+    }
+    func warmQuick(gpu: Bool) {
+        queue.async { for n in ["Sharp", "LiveSmall"] { do { _ = try self.quick(n, gpu: gpu) } catch { journal.error("quick.warm", error) } } }
+    }
     func warmUp(detail units: MLComputeUnits?) {
         lock.lock(); stopped = false; lock.unlock()
         queue.async {
@@ -176,11 +257,27 @@ final class Enhancer {
         return (image, Int(report.weight.rounded()))
     }
 
+    private static func file(_ result: CGImage, _ all: [CFString: Any]) throws -> Data {
+        var props = all
+        for key in [kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight, kCGImagePropertyDepth, kCGImagePropertyColorModel, kCGImagePropertyProfileName] { props[key] = nil }
+        if var exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+            exif[kCGImagePropertyExifPixelXDimension] = result.width
+            exif[kCGImagePropertyExifPixelYDimension] = result.height
+            props[kCGImagePropertyExifDictionary] = exif
+        }
+        props[kCGImageDestinationLossyCompressionQuality] = 0.93
+        let file = NSMutableData()
+        guard let writer = CGImageDestinationCreateWithData(file, UTType.heic.identifier as CFString, 1, nil) else { throw Message("Не удалось создать HEIC") }
+        CGImageDestinationAddImage(writer, result, props as CFDictionary)
+        guard CGImageDestinationFinalize(writer) else { throw Message("Не удалось сохранить HEIC") }
+        return file as Data
+    }
+
     private func process(_ shot: Shot, _ tuning: Tuning, _ progress: @escaping (Double) -> Void) throws -> Enhanced {
         let begin = CACurrentMediaTime()
         guard let source = CGImageSourceCreateWithData(shot.data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw Message("Не удалось прочитать фото") }
-        var props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
         let orientation = UIImage.Orientation(exif: props[kCGImagePropertyOrientation] as? UInt32 ?? 1)
 
         // Work in the photo's own RGB space, so wide colour survives.
@@ -188,8 +285,18 @@ final class Enhancer {
         let space = own ?? CGColorSpace(name: CGColorSpace.displayP3)!
         var picture = image, frames = 0
         if tuning.burst, let m = try merged(image, shot, space) { picture = m.0; frames = m.1 }
-        let inventing = tuning.invent > 0
         let longest = max(image.width, image.height)
+        if tuning.fast {
+            // The sensor sits under a quad filter: its 48 Mp pixels are softer than they count, hence 0.75 below.
+            let real = Double(min(longest, 4032)) / max(1, shot.digitalZoom)
+            let (result, note) = try fastDraw(picture, long: Int(min(real * 0.75, 1700)), out: min(longest, 4032), space: space, tuning, frames: frames) { p in DispatchQueue.main.async { progress(p) } }
+            let file = try Self.file(result, props)
+            let seconds = CACurrentMediaTime() - begin
+            journal.log("fast.done", String(format: "in=%dx%d digital=%.2f real=%.0f frames=%d look=%d fidelity=%d total=%.2f с: %@", image.width, image.height, shot.digitalZoom, real, frames, tuning.look, tuning.fidelity, seconds, note))
+            return Enhanced(before: UIImage(cgImage: image, scale: 1, orientation: orientation), after: UIImage(cgImage: result, scale: 1, orientation: orientation), data: file,
+                            info: String(format: "%@ · %d×%d · %.1f с\nКадров сложено: %d. Быстрая сеть", shot.title, result.width, result.height, seconds, frames))
+        }
+        let inventing = tuning.invent > 0
         // How many real pixels the long side holds.
         let real = Double(min(longest, 4032)) / max(1, shot.digitalZoom)
         // The short side must hold one tile. More stretch than asked makes the model soften instead of inventing.
@@ -249,24 +356,14 @@ final class Enhancer {
             result = c
         }
 
-        for key in [kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight, kCGImagePropertyDepth, kCGImagePropertyColorModel, kCGImagePropertyProfileName] { props[key] = nil }
-        if var exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] {
-            exif[kCGImagePropertyExifPixelXDimension] = result.width
-            exif[kCGImagePropertyExifPixelYDimension] = result.height
-            props[kCGImagePropertyExifDictionary] = exif
-        }
-        props[kCGImageDestinationLossyCompressionQuality] = 0.93
-        let file = NSMutableData()
-        guard let writer = CGImageDestinationCreateWithData(file, UTType.heic.identifier as CFString, 1, nil) else { throw Message("Не удалось создать HEIC") }
-        CGImageDestinationAddImage(writer, result, props as CFDictionary)
-        guard CGImageDestinationFinalize(writer) else { throw Message("Не удалось сохранить HEIC") }
+        let file = try Self.file(result, props)
 
         let info = String(format: "%@ · %d×%d · %.1f с\nКадров сложено: %d. Дорисовка %.1f, косметика %.1f", shot.title, result.width, result.height,
                           CACurrentMediaTime() - begin, frames, invented, change)
         journal.log("enhance.done", String(format: "in=%dx%d digital=%.2f canvas=%dx%d stretch=%.2f invent=%.1f inventAmount=%.2f tiles=%d inventTime=%.2f inventChange=%.2f soften=%.2f box=%d amount=%.2f model=%.2f total=%.2f change=%.2f frames=%d fidelity=%d kept=%.2f",
                     image.width, image.height, shot.digitalZoom, w, h, stretch, tuning.invent, tuning.inventAmount, tiles, inventTime, invented, tuning.soften, Restore.box(sigma), tuning.amount, seconds, CACurrentMediaTime() - begin, change, frames, tuning.fidelity, kept))
         return Enhanced(before: UIImage(cgImage: image, scale: 1, orientation: orientation),
-                        after: UIImage(cgImage: result, scale: 1, orientation: orientation), data: file as Data, info: info)
+                        after: UIImage(cgImage: result, scale: 1, orientation: orientation), data: file, info: info)
     }
 }
 
