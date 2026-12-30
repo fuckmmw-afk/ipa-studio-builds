@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import UIKit
 
 struct Lens: Identifiable, Equatable {
@@ -11,11 +12,21 @@ struct Lens: Identifiable, Equatable {
     }
 }
 
-final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "camera")
     private let output = AVCapturePhotoOutput()
     private var input: AVCaptureDeviceInput?
+    // Burst: single camera frames, taken right before the photo. Touched only on `frameQueue`.
+    private let video = AVCaptureVideoDataOutput()
+    private let frameQueue = DispatchQueue(label: "camera.frames", qos: .userInitiated)
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private var frames: [Frame] = []
+    private var missing = 0
+    private var frameSide = 0
+    private var frameNote = ""
+    private var round = 0
+    private var collected: (() -> Void)?
     private var wanted = false
     private var pendingZoom = (digital: 1.0, total: 1.0)
     private var completion: ((Result<Shot, Error>) -> Void)?
@@ -87,6 +98,13 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
                     guard self.session.canAddOutput(self.output) else { self.session.commitConfiguration(); throw Message("Съёмка недоступна") }
                     self.session.addOutput(self.output)
                 }
+                if !self.session.outputs.contains(self.video), self.session.canAddOutput(self.video) {
+                    self.session.addOutput(self.video)
+                    self.video.alwaysDiscardsLateVideoFrames = true
+                    self.video.automaticallyConfiguresOutputBufferDimensions = false
+                    self.video.deliversPreviewSizedOutputBuffers = false
+                    self.video.setSampleBufferDelegate(self, queue: self.frameQueue)
+                }
                 self.output.maxPhotoQualityPrioritization = .quality
                 self.session.commitConfiguration()
                 if let best = Self.dimensions(lens.device, full: true) { self.output.maxPhotoDimensions = best }
@@ -117,7 +135,44 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
         guard let best = lenses.last(where: { $0.factor <= value + 0.01 }) else { return }
         if best == lens { setZoom(value / best.factor) } else { choose(best, zoom: value / best.factor) }
     }
-    func capture(full: Bool, done: @escaping (Result<Shot, Error>) -> Void) {
+    /// Collects `count` frames, scaled so that every real pixel gets two.
+    private func collect(_ count: Int, side: Int, then: @escaping () -> Void) {
+        frameQueue.async {
+            self.frames = []
+            self.missing = count
+            self.frameSide = side
+            self.frameNote = ""
+            self.collected = then
+            self.round += 1
+            let mine = self.round
+            self.frameQueue.asyncAfter(deadline: .now() + 1.5) { if self.round == mine, self.collected != nil { self.finishFrames() } }
+        }
+    }
+    private func finishFrames() {
+        let then = collected
+        collected = nil
+        missing = 0
+        then?()
+    }
+    func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard missing > 0, collected != nil, let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
+        autoreleasepool {
+            let image = CIImage(cvPixelBuffer: pixels)
+            let long = max(image.extent.width, image.extent.height), k = min(1, CGFloat(frameSide) / long)
+            let w = Int((image.extent.width * k).rounded()), h = Int((image.extent.height * k).rounded())
+            if frameNote.isEmpty { frameNote = "\(Int(image.extent.width))x\(Int(image.extent.height)) -> \(w)x\(h)" }
+            var data = Data(count: w * h * 4)
+            data.withUnsafeMutableBytes { p in
+                context.render(image.samplingLinear().transformed(by: CGAffineTransform(scaleX: CGFloat(w) / image.extent.width, y: CGFloat(h) / image.extent.height)),
+                               toBitmap: p.baseAddress!, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                               format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
+            }
+            frames.append(Frame(width: w, height: h, data: data))
+        }
+        missing -= 1
+        if missing == 0 { finishFrames() }
+    }
+    func capture(full: Bool, burst: Int, done: @escaping (Result<Shot, Error>) -> Void) {
         guard ready, completion == nil else { return }
         completion = done
         let info = (digital: zoom, total: total)
@@ -138,7 +193,21 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
             settings.photoQualityPrioritization = .quality
             if let size = Self.dimensions(device, full: full) { settings.maxPhotoDimensions = size }
             journal.log("capture.begin", String(format: "total=%.1f digital=%.2f size=%d", info.total, info.digital, settings.maxPhotoDimensions.width))
-            self.output.capturePhoto(with: settings, delegate: self)
+            let native = max(1, Double(device.activeFormat.secondaryNativeResolutionZoomFactors.last ?? 1))
+            let count = info.digital > native * 1.15 && self.video.connection(with: .video)?.isActive == true ? burst : 0
+            guard count > 0 else {
+                self.frameQueue.async { self.frames = [] }
+                self.output.capturePhoto(with: settings, delegate: self)
+                return
+            }
+            let begin = CACurrentMediaTime()
+            self.collect(count, side: min(2400, Int(2 * 4032 / (info.digital / native)))) {
+                journal.log("burst.taken", String(format: "%d из %d, %@, %.2f с", self.frames.count, count, self.frameNote, CACurrentMediaTime() - begin))
+                self.queue.async {
+                    guard self.session.isRunning, connection.isActive else { self.fail(Message("Камера прервана, повтори съёмку")); return }
+                    self.output.capturePhoto(with: settings, delegate: self)
+                }
+            }
         }
     }
     private func finish(_ result: Result<Shot, Error>) {
@@ -153,7 +222,11 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
             // Up to 2x the phone takes a real sensor crop and reports 1: such a photo is sharp and must not be redrawn.
             let exif = Enhancer.digitalZoom(data)
             journal.log("capture.end", "\(size.width)x\(size.height) bytes=\(data.count) exifZoom=\(exif)")
-            self.finish(.success(Shot(data: data, digitalZoom: exif, title: String(format: "%.1f×", z.total))))
+            self.frameQueue.async {
+                let frames = self.frames
+                self.frames = []
+                self.finish(.success(Shot(data: data, digitalZoom: exif, title: String(format: "%.1f×", z.total), frames: frames)))
+            }
         }
     }
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings, error: Error?) {

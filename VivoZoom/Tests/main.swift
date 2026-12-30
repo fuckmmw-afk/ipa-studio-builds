@@ -1,3 +1,4 @@
+import CoreImage
 import CoreML
 import Foundation
 
@@ -60,6 +61,56 @@ for units in [MLComputeUnits.cpuOnly, .cpuAndNeuralEngine] {
     let mean = Double(sum) / Double(w * h * 3)
     print("units", units.rawValue, "change", change, "error", mean, "far", far, "seconds per tile", seconds / 4)
     precondition(change > 2 && mean < 0.1 && far == 0)
+}
+
+// Burst: shifted, noisy frames of one scene, one of them with something moved.
+do {
+    let W = 800, H = 620
+    var seed: UInt64 = 7
+    func noise() -> Double {
+        var s = 0.0
+        for _ in 0..<12 { seed = seed &* 6364136223846793005 &+ 1442695040888963407; s += Double(seed >> 40) / Double(1 << 24) }
+        return s - 6
+    }
+    func view(_ dx: Int, _ dy: Int, _ sigma: Double, _ gain: Double) -> [UInt8] {
+        var o = [UInt8](repeating: 255, count: W * H * 4)
+        for y in 0..<H { for x in 0..<W { for c in 0..<3 {
+            o[(y * W + x) * 4 + c] = UInt8(min(255, max(0, Double(photo[((y + 50 + dy) * w + x + 50 + dx) * 4 + c]) * gain + sigma * noise())))
+        } } }
+        return o
+    }
+    func rms(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        var s = 0.0
+        for y in 60..<H - 60 { for x in 60..<W - 60 { for c in 0..<3 { let i = (y * W + x) * 4 + c, d = Double(a[i]) - Double(b[i]); s += d * d } } }
+        return (s / Double((W - 120) * (H - 120) * 3)).squareRoot()
+    }
+    let truth = view(0, 0, 0, 1), one = view(0, 0, 10, 1)
+    var frames = [(12, -7), (-20, 15), (3, 31), (-41, -2), (0, 1), (25, 25), (-9, -33), (44, 6)].map { view($0.0, $0.1, 14, 0.93) }
+    for y in 250..<350 { for x in 300..<450 { for c in 0..<3 { frames[2][(y * W + x) * 4 + c] = 230 } } }
+    var out = [UInt8](repeating: 0, count: one.count)
+    let start = Date()
+    let r = Burst.merge(photo: one, count: frames.count, frame: { i, use in frames[i].withUnsafeBufferPointer { use($0.baseAddress!) } }, width: W, height: H, out: &out)
+    print("burst", r, "seconds", Date().timeIntervalSince(start), "rms", rms(one, truth), "->", rms(out, truth))
+    precondition(r.used == 8 && abs(r.shift - 44.4) < 1.5 && rms(out, truth) < 0.62 * rms(one, truth))
+
+    var same = truth
+    precondition(Fidelity.tie(truth, &same, width: W, height: H, Fidelity.level(2, frames: 8)!) > 0.999 && rms(same, truth) < 0.6)
+    var wrong = truth.enumerated().map { i, v in i % 4 == 3 ? 255 : UInt8((Int(v) + ((i / 4 % W) / 6 % 2 == 0 ? 90 : 0)) % 256) }
+    let kept = Fidelity.tie(truth, &wrong, width: W, height: H, Fidelity.level(2, frames: 8)!)
+    print("fidelity kept", kept, "rms", rms(wrong, truth))
+    precondition(kept < 0.1 && rms(wrong, truth) < 3)
+
+    // Core Image must hand frames over the same way up as Core Graphics draws the photo.
+    var buffer: CVPixelBuffer?
+    CVPixelBufferCreate(nil, 64, 48, kCVPixelFormatType_32BGRA, nil, &buffer)
+    CVPixelBufferLockBaseAddress(buffer!, [])
+    let q = CVPixelBufferGetBaseAddress(buffer!)!.assumingMemoryBound(to: UInt8.self), row = CVPixelBufferGetBytesPerRow(buffer!)
+    for y in 0..<48 { for x in 0..<64 { for c in 0..<4 { q[y * row + x * 4 + c] = c == 3 || (y < 10 && x < 30) ? 255 : 0 } } }
+    CVPixelBufferUnlockBaseAddress(buffer!, [])
+    var bits = [UInt8](repeating: 0, count: 32 * 24 * 4)
+    CIContext().render(CIImage(cvPixelBuffer: buffer!).samplingLinear().transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5)), toBitmap: &bits, rowBytes: 128,
+                       bounds: CGRect(x: 0, y: 0, width: 32, height: 24), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
+    precondition(bits[(2 * 32 + 5) * 4] > 200 && bits[(20 * 32 + 5) * 4] < 50 && bits[(2 * 32 + 25) * 4] < 50, "frames are flipped")
 }
 
 // Diffusion stage, one tile against the PyTorch reference.

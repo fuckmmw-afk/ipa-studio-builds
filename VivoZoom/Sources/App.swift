@@ -28,11 +28,13 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("enabled") private var enabled = true
     @AppStorage("soften") private var soften = 0.67
-    @AppStorage("cosmetic") private var amount = 0.8
+    @AppStorage("cosmetic2") private var amount = 0.5
     @AppStorage("invent2") private var invent = 1.3
     @AppStorage("inventAmount2") private var inventAmount = 1.0
     @AppStorage("inventFrom2") private var inventFrom = 1.5
     @AppStorage("gpu") private var gpu = false
+    @AppStorage("burst") private var burst = 12
+    @AppStorage("fidelity") private var fidelity = 2
     @AppStorage("full") private var full = false
     @AppStorage("autosave") private var autosave = false
     @State private var shot: Shot?
@@ -89,7 +91,7 @@ struct RootView: View {
         }
         .statusBarHidden()
         .fullScreenCover(isPresented: Binding(get: { shot != nil }, set: { if !$0 { shot = nil } }), onDismiss: { camera.start() }) {
-            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu), autosave: autosave) }
+            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu, burst: burst > 0, fidelity: fidelity), autosave: autosave) }
         }
         .sheet(isPresented: $settings) { SettingsView() }
         .onAppear {
@@ -129,10 +131,21 @@ struct RootView: View {
     private func open(_ new: Shot) { camera.stop(); shot = new }
     private func take() {
         busy = true
-        camera.capture(full: full) { result in
+        camera.capture(full: full, burst: enabled ? burst : 0) { result in
             busy = false
             if case .success(let s) = result { open(s) }
         }
+    }
+}
+
+struct FidelityPicker: View {
+    @Binding var fidelity: Int
+    var body: some View {
+        Picker("Верность камере", selection: $fidelity) {
+            Text("Фантазия").tag(0)
+            Text("Средне").tag(1)
+            Text("Как в жизни").tag(2)
+        }.pickerStyle(.segmented)
     }
 }
 
@@ -199,6 +212,8 @@ struct ReviewView: View {
             }
             Text(note.isEmpty ? (result?.info ?? (busy ? (progress == 0 ? "Готовлю нейросеть… После установки это до минуты, один раз" : "Обработка…") : "Оригинал без обработки. Улучшить можно кнопкой")) : note).font(.footnote.monospacedDigit()).multilineTextAlignment(.center)
             InventControls(invent: $tuning.invent, amount: $tuning.inventAmount).disabled(busy)
+            FidelityPicker(fidelity: $tuning.fidelity).disabled(busy || tuning.invent == 0)
+            if !shot.frames.isEmpty { Toggle("Серия кадров (\(shot.frames.count))", isOn: $tuning.burst).font(.footnote).disabled(busy) }
             TuningControls(soften: $tuning.soften, amount: $tuning.amount).disabled(busy)
             if busy {
                 Button("Остановить") { Enhancer.shared.cancel() }.buttonStyle(.bordered)
@@ -297,16 +312,29 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("enabled") private var enabled = true
     @AppStorage("soften") private var soften = 0.67
-    @AppStorage("cosmetic") private var amount = 0.8
+    @AppStorage("cosmetic2") private var amount = 0.5
     @AppStorage("invent2") private var invent = 1.3
     @AppStorage("inventAmount2") private var inventAmount = 1.0
     @AppStorage("inventFrom2") private var inventFrom = 1.5
     @AppStorage("gpu") private var gpu = false
+    @AppStorage("burst") private var burst = 12
+    @AppStorage("fidelity") private var fidelity = 2
     @AppStorage("full") private var full = false
     @AppStorage("autosave") private var autosave = false
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("Серия кадров", selection: $burst) {
+                        Text("Выкл").tag(0)
+                        Text("6").tag(6)
+                        Text("12").tag(12)
+                        Text("20").tag(20)
+                    }
+                } header: { Text("Съёмка") } footer: { Text("На зуме больше 8× камера снимает серию и складывает её в один кадр: уходит шум, проступает настоящая фактура. Чем больше кадров, тем чище, но дольше держать телефон ровно.") }
+                Section {
+                    FidelityPicker(fidelity: $fidelity)
+                } header: { Text("Верность камере") } footer: { Text("«Как в жизни»: нейросеть добавляет только то, что мельче разрешения камеры, надписи и номера не трогает. «Фантазия»: рисует смелее, но может исказить буквы и сделать картинку пластиковой.") }
                 Section {
                     Toggle("Улучшать зум", isOn: $enabled)
                     InventControls(invent: $invent, amount: $inventAmount)
@@ -318,7 +346,7 @@ struct SettingsView: View {
                         Text("От 24×").tag(3.0)
                     }
                     Toggle("Считать на видеочипе", isOn: $gpu)
-                } header: { Text("Дорисовка ИИ") } footer: { Text("Stable Diffusion придумывает мелкие детали, которых на снимке не видно. «Смело» прорисовывает больше всего и работает быстрее, «Мягко» спокойнее. Надписи и лица может исказить. До 8× телефон снимает чётко без растягивания, там обработка только портит фактуру. После установки нейросеть один раз готовится до минуты.") }
+                } header: { Text("Дорисовка ИИ") } footer: { Text("Stable Diffusion придумывает мелкие детали, которых на снимке не видно. «Смело» прорисовывает больше всего и работает быстрее, «Мягко» спокойнее. До 8× телефон снимает чётко без растягивания, там обработка только портит фактуру. После установки нейросеть один раз готовится до минуты.") }
                 Section {
                     TuningControls(soften: $soften, amount: $amount)
                 } header: { Text("Косметика") } footer: { Text("Маленькая сеть, чистит края. «Детали» сохраняет больше мелкой фактуры, «Чисто» сильнее убирает рваные края и шум. Если картинка кажется искусственной, уменьши силу.") }

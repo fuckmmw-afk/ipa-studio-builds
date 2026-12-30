@@ -11,6 +11,16 @@ struct Tuning: Equatable {
     var invent = 1.3
     var inventAmount = 1.0
     var gpu = false
+    var burst = true
+    /// 0: the model may redraw anything, 2: only what the camera could not resolve.
+    var fidelity = 2
+}
+
+/// One camera frame, RGBA8 in Display P3.
+struct Frame {
+    let width: Int
+    let height: Int
+    let data: Data
 }
 
 struct Shot {
@@ -18,6 +28,7 @@ struct Shot {
     /// Digital magnification on top of the lens, 1 = none.
     let digitalZoom: Double
     let title: String
+    var frames: [Frame] = []
 }
 
 struct Enhanced {
@@ -144,6 +155,27 @@ final class Enhancer {
         }
     }
 
+    /// The photo cleaned up with the burst, or nil when there is nothing usable.
+    private func merged(_ photo: CGImage, _ shot: Shot, _ space: CGColorSpace) throws -> (CGImage, Int)? {
+        guard let first = shot.frames.first else { return nil }
+        let w = first.width, h = first.height
+        let good = shot.frames.filter { $0.width == w && $0.height == h && $0.data.count == w * h * 4 }
+        let shape = Double(w) / Double(h) / (Double(photo.width) / Double(photo.height))
+        guard abs(shape - 1) < 0.01 else { journal.log("burst.skip", "\(w)x\(h) не подходит к \(photo.width)x\(photo.height)"); return nil }
+        let begin = CACurrentMediaTime()
+        let ref = try Self.context(w, h, space), out = try Self.context(w, h, space)
+        ref.draw(photo, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let r = ref.data?.assumingMemoryBound(to: UInt8.self), let o = out.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let report = try Burst.merge(photo: r, count: good.count, frame: { i, use in
+            try self.check()
+            good[i].data.withUnsafeBytes { use($0.baseAddress!.assumingMemoryBound(to: UInt8.self)) }
+        }, width: w, height: h, out: o)
+        withExtendedLifetime(ref) {}
+        journal.log("burst.merged", String(format: "used=%d/%d weight=%.1f shift=%.0f size=%dx%d %.2f с", report.used, good.count, report.weight, report.shift, w, h, CACurrentMediaTime() - begin))
+        guard report.used > 0, let image = out.makeImage() else { return nil }
+        return (image, Int(report.weight.rounded()))
+    }
+
     private func process(_ shot: Shot, _ tuning: Tuning, _ progress: @escaping (Double) -> Void) throws -> Enhanced {
         let begin = CACurrentMediaTime()
         guard let source = CGImageSourceCreateWithData(shot.data as CFData, nil),
@@ -154,6 +186,8 @@ final class Enhancer {
         // Work in the photo's own RGB space, so wide colour survives.
         let own = image.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
         let space = own ?? CGColorSpace(name: CGColorSpace.displayP3)!
+        var picture = image, frames = 0
+        if tuning.burst, let m = try merged(image, shot, space) { picture = m.0; frames = m.1 }
         let inventing = tuning.invent > 0
         let longest = max(image.width, image.height)
         // How many real pixels the long side holds.
@@ -164,7 +198,7 @@ final class Enhancer {
         let scale = Double(long) / Double(max(image.width, image.height))
         var w = Int((Double(image.width) * scale).rounded()), h = Int((Double(image.height) * scale).rounded())
         var input = try Self.context(w, h, space)
-        input.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        input.draw(picture, in: CGRect(x: 0, y: 0, width: w, height: h))
         func bytes(_ c: CGContext) throws -> UnsafeMutablePointer<UInt8> {
             guard let p = c.data?.assumingMemoryBound(to: UInt8.self) else { throw Message("Не хватает памяти на такой кадр") }
             return p
@@ -172,6 +206,7 @@ final class Enhancer {
 
         let stretch = Double(long) / real
         var sigma = tuning.soften * stretch
+        var kept = 1.0
         var invented = 0.0, inventTime = 0.0, tiles = 0
         if inventing {
             let middle = try Self.context(w, h, space)
@@ -179,6 +214,9 @@ final class Enhancer {
             tiles = try Detail.tiles(w, h)
             invented = try invent(try bytes(input), try bytes(middle), w, h, tuning) { p in DispatchQueue.main.async { progress(p * 0.9) } }
             inventTime = CACurrentMediaTime() - t
+            if let level = Fidelity.level(tuning.fidelity, frames: frames) {
+                kept = Fidelity.tie(try bytes(input), try bytes(middle), width: w, height: h, level)
+            }
             withExtendedLifetime(input) {}
             guard let drawn = middle.makeImage() else { throw Message("Не удалось собрать результат") }
             // The small network only sharpens enlarged input, at the original size it would soften.
@@ -223,10 +261,10 @@ final class Enhancer {
         CGImageDestinationAddImage(writer, result, props as CFDictionary)
         guard CGImageDestinationFinalize(writer) else { throw Message("Не удалось сохранить HEIC") }
 
-        let info = String(format: "%@ · %d×%d · %.1f с\nДорисовка %.1f, косметика %.1f из 255", shot.title, result.width, result.height,
-                          CACurrentMediaTime() - begin, invented, change)
-        journal.log("enhance.done", String(format: "in=%dx%d digital=%.2f canvas=%dx%d stretch=%.2f invent=%.1f inventAmount=%.2f tiles=%d inventTime=%.2f inventChange=%.2f soften=%.2f box=%d amount=%.2f model=%.2f total=%.2f change=%.2f",
-                    image.width, image.height, shot.digitalZoom, w, h, stretch, tuning.invent, tuning.inventAmount, tiles, inventTime, invented, tuning.soften, Restore.box(sigma), tuning.amount, seconds, CACurrentMediaTime() - begin, change))
+        let info = String(format: "%@ · %d×%d · %.1f с\nКадров сложено: %d. Дорисовка %.1f, косметика %.1f", shot.title, result.width, result.height,
+                          CACurrentMediaTime() - begin, frames, invented, change)
+        journal.log("enhance.done", String(format: "in=%dx%d digital=%.2f canvas=%dx%d stretch=%.2f invent=%.1f inventAmount=%.2f tiles=%d inventTime=%.2f inventChange=%.2f soften=%.2f box=%d amount=%.2f model=%.2f total=%.2f change=%.2f frames=%d fidelity=%d kept=%.2f",
+                    image.width, image.height, shot.digitalZoom, w, h, stretch, tuning.invent, tuning.inventAmount, tiles, inventTime, invented, tuning.soften, Restore.box(sigma), tuning.amount, seconds, CACurrentMediaTime() - begin, change, frames, tuning.fidelity, kept))
         return Enhanced(before: UIImage(cgImage: image, scale: 1, orientation: orientation),
                         after: UIImage(cgImage: result, scale: 1, orientation: orientation), data: file as Data, info: info)
     }
