@@ -64,6 +64,10 @@ enum Burst {
     struct Affine {
         var a = 1.0, b = 0.0, c = 0.0, d = 0.0, e = 1.0, f = 0.0
         func at(_ x: Double, _ y: Double) -> (Double, Double) { (a * x + b * y + c, d * x + e * y + f) }
+        var inverse: Affine {
+            let k = 1 / (a * e - b * d)
+            return Affine(a: e * k, b: -b * k, c: (b * f - e * c) * k, d: -d * k, e: a * k, f: (d * c - a * f) * k)
+        }
         /// First `m`, then this one.
         func after(_ m: Affine) -> Affine {
             Affine(a: a * m.a + b * m.d, b: a * m.b + b * m.e, c: a * m.c + b * m.f + c,

@@ -122,7 +122,7 @@ final class Probe {
         let crop = max(1, zoom), w = min(1680, max(832, Int(2 * 4032 / crop))) / 8 * 8, h = w * 3 / 4
         journal.log("probe.begin", String(format: "zoom=%.2f max=%d raw=%@ proraw=%d", zoom, output.maxBracketedCapturePhotoCount,
                                           output.availableRawPhotoPixelFormatTypes.map { "\($0)" }.joined(separator: ","), output.isAppleProRAWSupported ? 1 : 0))
-        say("1 из 4: обычное фото")
+        say("1 из 5: обычное фото")
         var usual: Frame?
         if let g = shoot("photo", {
             let s = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
@@ -130,7 +130,7 @@ final class Probe {
             return s
         }), let i = CIImage(data: g.photos[0]), let f = cut(i, crop: 1, w, h) { usual = f; keep("Обычное", "обработка Apple", f) }
 
-        say("2 из 4: серия с видео")
+        say("2 из 5: серия с видео")
         let same = frames.compactMap { f -> Frame? in
             f.data.withUnsafeBytes { b in
                 guard let c = CGContext(data: UnsafeMutableRawPointer(mutating: b.baseAddress!), width: f.width, height: f.height, bitsPerComponent: 8, bytesPerRow: f.width * 4, space: space, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue), let i = c.makeImage() else { return nil }
@@ -140,7 +140,7 @@ final class Probe {
         if !same.isEmpty { let (m, n) = merge(same); keep("Серия", "\(n) видеокадров", usual.map { tone(m, like: $0) } ?? m) }
 
         // Bayer RAW is the whole sensor: the zoom must be off, the crop is ours.
-        say("3 из 4: серия RAW, держи ровно")
+        say("3 из 5: серия RAW, держи ровно")
         setZoom(1)
         if let type = output.availableRawPhotoPixelFormatTypes.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }) {
             let count = min(8, max(1, output.maxBracketedCapturePhotoCount))
@@ -166,7 +166,7 @@ final class Probe {
             } else { journal.log("probe.raw", "нет кадров, файлов \(raws.count)") }
         } else { journal.log("probe.raw", "Bayer недоступен") }
 
-        say("4 из 4: ProRAW")
+        say("4 из 5: ProRAW")
         if output.isAppleProRAWSupported {
             let size = output.maxPhotoDimensions
             session.beginConfiguration(); output.isAppleProRAWEnabled = true; session.commitConfiguration()
@@ -185,6 +185,13 @@ final class Probe {
             _ = Attempt { self.output.maxPhotoDimensions = size }
         }
         setZoom(zoom)
+        say("5 из 5: новое сложение RAW")
+        Thread.sleep(forTimeInterval: 0.6)      // the light is metered anew
+        do {
+            let (burst, _) = try RawShooter.shoot(output, device, zoom: crop, RawTuning(), live: { self.session.isRunning })
+            let (f, n) = try burst.picture(long: w, single: false)
+            keep("Новый RAW", "\(n) кадров", f)
+        } catch { journal.error("probe.new", error) }
         journal.log("probe.end", takes.map { $0.name }.joined(separator: ", "))
         return takes
     }
@@ -206,7 +213,7 @@ struct ProbeView: View {
             let t = takes[index]
             ZoomableImage(image: sharp ? (t.sharp ?? t.plain) : t.plain)
             Text(note.isEmpty ? "\(t.name): \(t.note)" : note).font(.footnote)
-            Picker("Способ", selection: $index) { ForEach(takes.indices, id: \.self) { Text(takes[$0].name).tag($0) } }.pickerStyle(.segmented)
+            Picker("Способ", selection: $index) { ForEach(takes.indices, id: \.self) { Text(takes[$0].name).tag($0) } }.pickerStyle(.menu)
             Toggle("С нейросетью", isOn: $sharp)
             Text("Приблизь одно место и переключай способы: положение сохраняется.").font(.caption).foregroundStyle(.secondary)
         }.padding().background(Color.black.ignoresSafeArea())

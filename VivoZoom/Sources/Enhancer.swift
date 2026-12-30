@@ -33,6 +33,7 @@ struct Shot {
     let digitalZoom: Double
     let title: String
     var frames: [Frame] = []
+    var raw: RawBurst?
 }
 
 struct Enhanced {
@@ -257,7 +258,7 @@ final class Enhancer {
         return (image, Int(report.weight.rounded()))
     }
 
-    private static func file(_ result: CGImage, _ all: [CFString: Any]) throws -> Data {
+    static func file(_ result: CGImage, _ all: [CFString: Any]) throws -> Data {
         var props = all
         for key in [kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight, kCGImagePropertyDepth, kCGImagePropertyColorModel, kCGImagePropertyProfileName] { props[key] = nil }
         if var exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] {
@@ -284,8 +285,15 @@ final class Enhancer {
         let own = image.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
         let space = own ?? CGColorSpace(name: CGColorSpace.displayP3)!
         var picture = image, frames = 0
-        if tuning.burst, let m = try merged(image, shot, space) { picture = m.0; frames = m.1 }
-        let longest = max(image.width, image.height)
+        // A RAW burst fills the whole sensor, the photo next to it is only a preview.
+        let longest = shot.raw == nil ? max(image.width, image.height) : 4032
+        if let raw = shot.raw {
+            let long = Int(min(Double(longest) / max(1, shot.digitalZoom) * 0.75, 1700)) / 8 * 8
+            let (f, n) = try raw.picture(long: max(416, long), single: !tuning.burst)
+            guard let p = Self.picture(f)?.cgImage else { throw Message("Не удалось собрать сырые кадры") }
+            picture = p; frames = n
+            try check()
+        } else if tuning.burst, let m = try merged(image, shot, space) { picture = m.0; frames = m.1 }
         if tuning.fast {
             // The sensor sits under a quad filter: its 48 Mp pixels are softer than they count, hence 0.75 below.
             let real = Double(min(longest, 4032)) / max(1, shot.digitalZoom)
@@ -294,7 +302,7 @@ final class Enhancer {
             let seconds = CACurrentMediaTime() - begin
             journal.log("fast.done", String(format: "in=%dx%d digital=%.2f real=%.0f frames=%d look=%d fidelity=%d total=%.2f с: %@", image.width, image.height, shot.digitalZoom, real, frames, tuning.look, tuning.fidelity, seconds, note))
             return Enhanced(before: UIImage(cgImage: image, scale: 1, orientation: orientation), after: UIImage(cgImage: result, scale: 1, orientation: orientation), data: file,
-                            info: String(format: "%@ · %d×%d · %.1f с\nКадров сложено: %d. Быстрая сеть", shot.title, result.width, result.height, seconds, frames))
+                            info: String(format: "%@ · %d×%d · %.1f с\nКадров сложено: %d%@. Быстрая сеть", shot.title, result.width, result.height, seconds, frames, shot.raw == nil ? "" : " (RAW)"))
         }
         let inventing = tuning.invent > 0
         // How many real pixels the long side holds.

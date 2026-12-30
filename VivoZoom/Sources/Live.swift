@@ -9,22 +9,31 @@ struct LiveTuning: Equatable {
     var amount = 1.0
     var quality = 0         // 0 by zoom, 1 always small, 2 always large
     var gpu = false
+    var smooth = true
 }
 
 /// Improves the viewfinder: rolling merge of the last frames, then the small x4 network.
 final class Live: ObservableObject {
     @Published var rate = 0.0       // pictures per second, 0 = not running
+    @Published var screen = 0.0     // how often the picture follows the hand
     let view = LiveView()
     private let queue = DispatchQueue(label: "live", qos: .userInteractive)
+    private let netQueue = DispatchQueue(label: "live.net", qos: .userInteractive)
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let space = CGColorSpace(name: CGColorSpace.displayP3)!
     private let lock = NSLock()
-    private var busy = false, active = false, generation = 0
+    private var busy = false, active = false, generation = 0, waiting = 0
+    /// Where the camera looks now, relative to where the epoch began. Shifts in picture widths.
+    private var path = Place()
+    // Touched only by `follow`.
+    private var seen: [Burst.Gray]?, seenAt = 0.0, seenIn = -1, followed = 0, followTime = 0.0, followSince = 0.0
     private var tuning = LiveTuning()
+    private var failed = false
     // Touched only on `queue`.
-    private var models: [Bool: MLModel] = [:]
-    private var failed = false, gpu = false
     private var stack: Stack?
+    // Touched only on `netQueue`.
+    private var models: [Bool: MLModel] = [:]
+    private var gpu = false
     private var since = CACurrentMediaTime(), shown = 0, spent = (stack: 0.0, net: 0.0, draw: 0.0), used = 0
 
     /// Call on the main thread whenever zoom, lens or settings change.
@@ -33,14 +42,18 @@ final class Live: ObservableObject {
         let on = t.on && running && total >= t.from - 0.05
         let changed = on != active || t != tuning
         tuning = t; active = on; generation += 1
+        if changed { failed = false }
         lock.unlock()
-        if !on { view.clear(); if rate != 0 { rate = 0 } }
-        if changed { queue.async { self.stack = nil; self.failed = false; self.since = CACurrentMediaTime(); self.shown = 0; self.spent = (0, 0, 0) } }
+        if !on { view.clear(); if rate != 0 { rate = 0 }; if screen != 0 { screen = 0 } }
+        if changed {
+            queue.async { self.stack = nil }
+            netQueue.async { self.since = CACurrentMediaTime(); self.shown = 0; self.used = 0; self.spent = (0, 0, 0) }
+        }
     }
     /// Frame size for this zoom, nil when no frame is wanted now.
     func wants(real: Double) -> (Int, Int)? {
         lock.lock(); defer { lock.unlock() }
-        guard active, !busy, ProcessInfo.processInfo.thermalState != .critical else { return nil }
+        guard active, !busy, !failed, waiting < 2, ProcessInfo.processInfo.thermalState != .critical else { return nil }
         let large = tuning.quality == 2 || (tuning.quality == 0 && real > 850 && ProcessInfo.processInfo.thermalState != .serious)
         return large ? (640, 480) : (416, 312)
     }
@@ -48,12 +61,56 @@ final class Live: ObservableObject {
         lock.lock()
         guard active, !busy else { lock.unlock(); return }
         busy = true
-        let t = tuning, mine = generation
+        let t = tuning, mine = generation, place = path
         lock.unlock()
+        // The next frame is merged while the network still draws the previous one.
         queue.async {
-            autoreleasepool { self.work(data, w, h, t, mine) }
-            self.lock.lock(); self.busy = false; self.lock.unlock()
+            let a = CACurrentMediaTime()
+            if self.stack == nil || self.stack!.w != w || self.stack!.depth != max(1, t.depth) { self.stack = Stack(width: w, height: h, depth: t.depth) }
+            let (merged, count) = self.stack!.add(data), took = CACurrentMediaTime() - a
+            self.lock.lock(); self.busy = false; self.waiting += 1; self.lock.unlock()
+            self.netQueue.async {
+                autoreleasepool { self.work(merged, count, took, w, h, t, mine, place) }
+                self.lock.lock(); self.waiting -= 1; self.lock.unlock()
+            }
         }
+    }
+    struct Place { var map = Burst.Affine(); var epoch = 0 }
+    /// Every camera frame, on the frame queue: measures how the view moved, so the last picture can move along with it.
+    func follow(_ now: Double, _ render: (Int, Int, UnsafeMutableRawPointer) -> Void) {
+        lock.lock()
+        let on = active && tuning.smooth && !failed, mine = generation
+        lock.unlock()
+        guard on, ProcessInfo.processInfo.thermalState.rawValue < 2 || now - seenAt > 0.055 else { if !on { seen = nil }; return }
+        let w = 320, h = 240, start = CACurrentMediaTime()
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        data.withUnsafeMutableBytes { render(w, h, $0.baseAddress!) }
+        let next = Burst.pyramid(data.withUnsafeBufferPointer { Burst.Gray(rgba: $0.baseAddress!, w, h) })
+        // A new zoom is a new scene.
+        let step = seenIn == mine && now - seenAt < 0.5 ? seen.flatMap { Burst.align(next, $0, reach: 16) } : nil
+        seen = next; seenAt = now; seenIn = mine
+        lock.lock()
+        if var m = step { m.c /= Double(w); m.f /= Double(w); path.map = path.map.after(m) } else { path = Place(epoch: path.epoch + 1) }
+        lock.unlock()
+        followed += 1; followTime += CACurrentMediaTime() - start
+        var speed: Double?
+        if now - followSince > 3 {
+            if now - followSince < 5 {
+                speed = Double(followed) / (now - followSince)
+                journal.log("live.follow", String(format: "%.0f к/с по %.0f мс", speed!, 1000 * followTime / Double(followed)))
+            }
+            followSince = now; followed = 0; followTime = 0
+        }
+        DispatchQueue.main.async {
+            self.place()
+            self.lock.lock(); let ok = self.active; self.lock.unlock()
+            if ok, let speed { self.screen = speed }
+        }
+    }
+    private var pictured = Place()      // main thread
+    private func place() {
+        lock.lock(); let now = path, smooth = tuning.smooth; lock.unlock()
+        view.move(smooth && now.epoch == pictured.epoch ? now.map.inverse.after(pictured.map) : Burst.Affine())
     }
     private func model(_ large: Bool, _ gpu: Bool) throws -> MLModel {
         if gpu != self.gpu { models = [:]; self.gpu = gpu }
@@ -67,12 +124,10 @@ final class Live: ObservableObject {
         models[large] = m
         return m
     }
-    private func work(_ data: [UInt8], _ w: Int, _ h: Int, _ t: LiveTuning, _ mine: Int) {
-        guard !failed else { return }
+    private func work(_ merged: [UInt8], _ count: Int, _ stackTime: Double, _ w: Int, _ h: Int, _ t: LiveTuning, _ mine: Int, _ place: Place) {
+        lock.lock(); let skip = failed || !active; lock.unlock()
+        guard !skip else { return }
         do {
-            let a = CACurrentMediaTime()
-            if stack == nil || stack!.w != w || stack!.depth != max(1, t.depth) { stack = Stack(width: w, height: h, depth: t.depth) }
-            let (merged, count) = stack!.add(data)
             let b = CACurrentMediaTime()
             let input = try Quick.buffer(w, h)
             merged.withUnsafeBufferPointer { Quick.fill(input, $0.baseAddress!, w, h) }
@@ -86,7 +141,7 @@ final class Live: ObservableObject {
             guard let picture = context.createCGImage(image, from: CGRect(x: 0, y: 0, width: w * 4, height: h * 4), format: .RGBA8, colorSpace: space) else { return }
             let d = CACurrentMediaTime()
             shown += 1; used += count
-            spent.stack += b - a; spent.net += c - b; spent.draw += d - c
+            spent.stack += stackTime; spent.net += c - b; spent.draw += d - c
             var speed: Double?
             if d - since > 3 {
                 let k = 1000 / Double(shown), fps = Double(shown) / (d - since)
@@ -96,13 +151,15 @@ final class Live: ObservableObject {
             DispatchQueue.main.async {
                 self.lock.lock(); let ok = self.active && self.generation == mine; self.lock.unlock()
                 guard ok else { return }
+                self.pictured = place
                 self.view.show(picture)
+                self.place()
                 if let speed { self.rate = speed }
             }
         } catch {
             journal.error("live", error)
-            failed = true       // until the settings change
-            DispatchQueue.main.async { self.view.clear(); self.rate = 0 }
+            lock.lock(); failed = true; lock.unlock()       // until the settings change
+            DispatchQueue.main.async { self.view.clear(); self.rate = 0; self.screen = 0 }
         }
     }
 }
@@ -113,6 +170,7 @@ final class LiveView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
+        clipsToBounds = true
         picture.contentsGravity = .resizeAspect
         picture.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull()]
         layer.addSublayer(picture)
@@ -123,7 +181,14 @@ final class LiveView: UIView {
         picture.setAffineTransform(.identity)
         picture.bounds = CGRect(x: 0, y: 0, width: bounds.height, height: bounds.width)
         picture.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        picture.setAffineTransform(CGAffineTransform(rotationAngle: .pi / 2))
+        move(moved)
+    }
+    private var moved = Burst.Affine()
+    /// `m` works on the camera's own, unrotated picture around its centre, shifts in picture widths.
+    func move(_ m: Burst.Affine) {
+        moved = m
+        let k = bounds.height
+        picture.setAffineTransform(CGAffineTransform(a: m.a, b: m.d, c: m.b, d: m.e, tx: m.c * k, ty: m.f * k).concatenating(CGAffineTransform(rotationAngle: .pi / 2)))
     }
     func show(_ image: CGImage) { picture.contents = image }
     func clear() { picture.contents = nil }
@@ -141,6 +206,7 @@ struct LiveControls: View {
     @AppStorage("liveAmount") private var amount = 1.0
     @AppStorage("liveQuality") private var quality = 0
     @AppStorage("liveGPU") private var gpu = false
+    @AppStorage("liveSmooth") private var smooth = true
     var body: some View {
         Section {
             Toggle("Улучшать на экране", isOn: $live)
@@ -153,8 +219,9 @@ struct LiveControls: View {
                     Slider(value: $amount, in: 0.2...1, step: 0.1)
                     Text("\(Int((amount * 100).rounded()))%").monospacedDigit().frame(width: 48, alignment: .trailing)
                 }
+                Toggle("Плавное движение", isOn: $smooth)
                 Toggle("Считать на видеочипе", isOn: $gpu)
             }.disabled(!live)
-        } header: { Text("Живой зум") } footer: { Text("Нейросеть улучшает картинку прямо в видоискателе. «Быстро» плавнее, «Чётко» показывает больше деталей. Больше кадров: меньше шума, но при движении возможны следы. Чтобы увидеть картинку без обработки, подержи палец на видоискателе.") }
+        } header: { Text("Живой зум") } footer: { Text("Нейросеть улучшает картинку прямо в видоискателе. «Быстро» плавнее, «Чётко» показывает больше деталей. «Плавное движение»: между ответами нейросети картинка едет вместе с камерой, поэтому не дёргается. Больше кадров: меньше шума, но при движении возможны следы. Чтобы увидеть картинку без обработки, подержи палец на видоискателе.") }
     }
 }

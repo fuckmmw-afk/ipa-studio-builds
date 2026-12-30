@@ -113,6 +113,68 @@ do {
     precondition(bits[(2 * 32 + 5) * 4] > 200 && bits[(20 * 32 + 5) * 4] < 50 && bits[(2 * 32 + 25) * 4] < 50, "frames are flipped")
 }
 
+// RAW burst: a sensor with known colours, noise and hand movement looks at the photo.
+do {
+    let W = 600, H = 448, w0 = 720, h0 = 536
+    func light(_ v: UInt8) -> Double { pow(Double(v) / 255, 2.2) }
+    func scene(_ x: Double, _ y: Double) -> [Double] {
+        let x = min(Double(w) - 1.001, max(0, x - 0.5)), y = min(Double(h) - 1.001, max(0, y - 0.5)), ix = Int(x), iy = Int(y), fx = x - Double(ix), fy = y - Double(iy)
+        return (0..<3).map { c in
+            func p(_ i: Int, _ j: Int) -> Double { light(photo[((iy + j) * w + ix + i) * 4 + c]) }
+            return (p(0, 0) * (1 - fx) + p(1, 0) * fx) * (1 - fy) + (p(0, 1) * (1 - fx) + p(1, 1) * fx) * fy
+        }
+    }
+    let mixing = [[0.8, 0.15, 0.05], [0.2, 0.7, 0.1], [0.05, 0.25, 0.7]], neutral = [0.5, 1, 0.6]
+    let moves = [(0.0, 0.0), (3.3, -2.6), (-5.7, 4.1), (1.5, 7.2), (-8.4, -3.9), (12.2, 0.7), (6.1, 9.8), (-2.2, -11.3)]
+    var random = SystemRandomNumberGenerator()
+    func noise() -> Double { (0..<12).reduce(0.0) { s, _ in s + Double.random(in: 0..<1, using: &random) } - 6 }
+    let burst = moves.map { d -> Mosaic in
+        var p = [UInt16](repeating: 0, count: W * H)
+        for y in 0..<H { for x in 0..<W {
+            let s = scene(450 + (Double(x) + 0.5 - 300 + d.0) * 1.5, 360 + (Double(y) + 0.5 - 224 + d.1) * 1.5)
+            let c = y % 2 == 0 ? (x % 2 == 0 ? 0 : 1) : (x % 2 == 0 ? 1 : 2)
+            var v = (0..<3).reduce(0.0) { $0 + mixing[c][$1] * s[$1] } * neutral[c]
+            v += noise() * (0.002 * v + 2e-5).squareRoot()
+            p[y * W + x] = UInt16(max(0, min(4095, v * 3567 + 528.5)))
+        } }
+        return Mosaic(width: W, height: H, red: 0, pixels: p)
+    }
+    func shown(_ v: Double) -> Float { Float(min(1, 1.08 * pow(v, 1 / 2.4))) }
+    var linear = [Float](repeating: 1, count: w0 * h0 * 4), toned = linear
+    for y in 0..<h0 { for x in 0..<w0 { for c in 0..<3 {
+        let v = light(photo[((y + (h - h0) / 2) * w + x + (w - w0) / 2) * 4 + c])
+        linear[(y * w0 + x) * 4 + c] = Float(v); toned[(y * w0 + x) * 4 + c] = shown(v)
+    } } }
+    var levels = Fusion.Levels()
+    levels.neutral = [0.5, 1, 0.6]
+    let start = Date(), plan = Fusion.plan(burst, levels), aligned = Date()
+    precondition(plan.order.count == 8)
+    let home = moves[plan.order[0]]
+    var worst = 0.0
+    for (i, m) in zip(plan.order, plan.maps) { worst = max(worst, abs(Double(m.c) + moves[i].0 - home.0), abs(Double(m.f) + moves[i].1 - home.1)) }
+    print("raw base", plan.order[0], "alignment error", worst, "seconds", aligned.timeIntervalSince(start))
+    precondition(worst < 0.35)
+    // The reference belongs to the base frame: shift the comparison by its movement.
+    func error(_ p: [UInt8]) -> Double {
+        let dx = Int((home.0 * 1.5).rounded()), dy = Int((home.1 * 1.5).rounded())
+        var s = 0.0, n = 0.0
+        for y in 40..<h0 - 40 { for x in 40..<w0 - 40 { for c in 0..<3 {
+            let d = Double(p[(y * w0 + x) * 4 + c]) - 255 * Double(toned[((y + dy) * w0 + x + dx) * 4 + c]); s += d * d; n += 1
+        } } }
+        return (s / n).squareRoot()
+    }
+    var one = plan
+    one.order = [plan.order[0]]; one.maps = [plan.maps[0]]; one.weights = [1]
+    let a = Date(), (all, report) = Fusion.merge(burst, levels, plan, scale: 1.5, width: w0, height: h0), b = Date()
+    let (picture, off) = Fusion.grade(all, linear: linear, toned: toned, width: w0, height: h0), c = Date()
+    let (lone, _) = Fusion.merge(burst, levels, one, scale: 1.5, width: w0, height: h0)
+    let (single, _) = Fusion.grade(lone, linear: linear, toned: toned, width: w0, height: h0)
+    print("raw", report, "gap", off, "merge", b.timeIntervalSince(a), "grade", c.timeIntervalSince(b), "rms one", error(single), "all", error(picture))
+    precondition(report.weight > 5 && error(picture) < 0.8 * error(single))
+    let q = Burst.Affine(a: 1.01, b: 0.02, c: 5, d: -0.015, e: 0.99, f: -7), back = q.inverse.after(q).at(31, -12)
+    precondition(abs(back.0 - 31) < 1e-6 && abs(back.1 + 12) < 1e-6)
+}
+
 // Small x4 networks: tiling with a fake one, then each against its PyTorch reference (a 400x300 cut).
 func enlarge(_ x: CVPixelBuffer) throws -> CVPixelBuffer {
     let tw = CVPixelBufferGetWidth(x), th = CVPixelBufferGetHeight(x), y = try Quick.buffer(tw * 4, th * 4)

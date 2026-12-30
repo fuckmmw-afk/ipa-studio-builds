@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false, sparse-checkout: VivoZoom }
-      - run: cd VivoZoom && xcrun swiftc -O Tests/main.swift Sources/Restore.swift Sources/Detail.swift Sources/Burst.swift Sources/Fidelity.swift Sources/Stack.swift Sources/Quick.swift -o "$RUNNER_TEMP/check" && "$RUNNER_TEMP/check"
+      - run: cd VivoZoom && xcrun clang -O3 -ffast-math -c Sources/Fuse.c -o "$RUNNER_TEMP/Fuse.o" && xcrun swiftc -O -import-objc-header Sources/Guard.h "$RUNNER_TEMP/Fuse.o" Sources/Fusion.swift Tests/main.swift Sources/Restore.swift Sources/Detail.swift Sources/Burst.swift Sources/Fidelity.swift Sources/Stack.swift Sources/Quick.swift -o "$RUNNER_TEMP/check" && "$RUNNER_TEMP/check"
   build:
     runs-on: macos-latest
     permissions: { contents: write }
@@ -28,4 +28,4 @@ jobs:
       - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
           tag="vivo-zoom-$GITHUB_RUN_NUMBER"
-          gh release create "$tag" VivoZoom/dist/VivoCamera.ipa --target "$GITHUB_SHA" --prerelease --title "Vivo Camera 0.4.$GITHUB_RUN_NUMBER" --notes "Unsigned build"
+          gh release create "$tag" VivoZoom/dist/VivoCamera.ipa --target "$GITHUB_SHA" --prerelease --title "Vivo Camera 0.5.$GITHUB_RUN_NUMBER" --notes "Unsigned build"

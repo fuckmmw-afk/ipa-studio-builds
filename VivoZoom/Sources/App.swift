@@ -46,6 +46,10 @@ struct RootView: View {
     @AppStorage("liveAmount") private var liveAmount = 1.0
     @AppStorage("liveQuality") private var liveQuality = 0
     @AppStorage("liveGPU") private var liveGPU = false
+    @AppStorage("rawOn") private var rawOn = true
+    @AppStorage("rawCount") private var rawCount = 0
+    @AppStorage("rawShort") private var rawShort = true
+    @AppStorage("liveSmooth") private var liveSmooth = true
     @State private var takes: [Take] = []
     @State private var step = ""
     @State private var raw = false
@@ -69,12 +73,17 @@ struct RootView: View {
                 Viewfinder(session: camera.session)
                     .aspectRatio(3 / 4, contentMode: .fit)
                     .overlay { LiveOverlay(live: camera.live).opacity(peek ? 0 : 1) }
+                    .overlay {
+                        if let c = camera.cover {
+                            ZStack { Color.black; Image(uiImage: c).resizable().scaledToFit(); Text("Снимаю, держи ровно").font(.headline).padding(10).background(.black.opacity(0.6), in: Capsule()) }
+                        }
+                    }
                     .overlay(alignment: .top) { LiveBadge(live: camera.live) }
                     .overlay(alignment: .bottom) {
                         Text(String(format: "%.1f×", camera.total)).font(.headline.monospacedDigit())
                             .padding(.horizontal, 12).padding(.vertical, 6).background(.black.opacity(0.5), in: Capsule()).padding(10)
                     }
-                    .overlay { if busy { VStack(spacing: 12) { ProgressView().controlSize(.large); if !step.isEmpty { Text(step).font(.headline).padding(10).background(.black.opacity(0.6), in: Capsule()) } } } }
+                    .overlay { if busy, camera.cover == nil { VStack(spacing: 12) { ProgressView().controlSize(.large); if !step.isEmpty { Text(step).font(.headline).padding(10).background(.black.opacity(0.6), in: Capsule()) } } } }
                     .gesture(MagnificationGesture()
                         .onChanged { v in let base = pinch ?? camera.zoom; pinch = base; camera.setZoom(base * v) }
                         .onEnded { _ in pinch = nil })
@@ -110,7 +119,7 @@ struct RootView: View {
         }
         .statusBarHidden()
         .fullScreenCover(isPresented: Binding(get: { shot != nil }, set: { if !$0 { shot = nil } }), onDismiss: { camera.start() }) {
-            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu, fast: fast, look: look, burst: burst > 0, fidelity: fidelity), autosave: autosave) }
+            if let shot { ReviewView(shot: shot, enhance: enabled && shot.digitalZoom >= inventFrom - 0.02, tuning: Tuning(soften: soften, amount: amount, invent: invent, inventAmount: inventAmount, gpu: gpu, fast: fast, look: look, burst: burst > 0 || shot.raw != nil, fidelity: fidelity), autosave: autosave) }
         }
         .sheet(isPresented: $settings) { SettingsView() }
         .fullScreenCover(isPresented: $raw, onDismiss: { takes = []; camera.start() }) { ProbeView(takes: takes) }
@@ -149,7 +158,7 @@ struct RootView: View {
     }
     private struct Setup: Equatable { var live: LiveTuning; var early: Int }
     private var setup: Setup {
-        Setup(live: LiveTuning(on: live, from: liveFrom, depth: liveDepth, amount: liveAmount, quality: liveQuality, gpu: liveGPU), early: enabled && early ? burst : 0)
+        Setup(live: LiveTuning(on: live, from: liveFrom, depth: liveDepth, amount: liveAmount, quality: liveQuality, gpu: liveGPU, smooth: liveSmooth), early: enabled && rawOn ? 1 : (enabled && early ? burst : 0))
     }
     private func configure() { camera.configure(setup.live, early: setup.early) }
     private func probe() {
@@ -170,7 +179,7 @@ struct RootView: View {
     private func open(_ new: Shot) { camera.stop(); shot = new }
     private func take() {
         busy = true
-        camera.capture(full: full, burst: enabled ? burst : 0) { result in
+        camera.capture(full: full, burst: enabled ? burst : 0, raw: RawTuning(on: enabled && rawOn, count: rawCount, short: rawShort)) { result in
             busy = false
             if case .success(let s) = result { open(s) }
         }
@@ -181,7 +190,7 @@ struct LiveBadge: View {
     @ObservedObject var live: Live
     var body: some View {
         if live.rate > 0 {
-            Text("ИИ \(Int(live.rate.rounded())) к/с").font(.caption.monospacedDigit()).padding(.horizontal, 10).padding(.vertical, 5).background(.black.opacity(0.5), in: Capsule()).padding(8)
+            Text("ИИ \(Int(live.rate.rounded())) к/с" + (live.screen > 0 ? " · экран \(Int(live.screen.rounded()))" : "")).font(.caption.monospacedDigit()).padding(.horizontal, 10).padding(.vertical, 5).background(.black.opacity(0.5), in: Capsule()).padding(8)
         }
     }
 }
@@ -281,6 +290,7 @@ struct ReviewView: View {
             if tuning.fast { FastControls(look: $tuning.look, amount: $tuning.inventAmount).disabled(busy) }
             else { InventControls(invent: $tuning.invent, amount: $tuning.inventAmount).disabled(busy) }
             FidelityPicker(fidelity: $tuning.fidelity).disabled(busy || (!tuning.fast && tuning.invent == 0))
+            if let r = shot.raw { Toggle("Складывать RAW (\(r.mosaics.count))", isOn: $tuning.burst).font(.footnote).disabled(busy) }
             if !shot.frames.isEmpty { Toggle("Серия кадров (\(shot.frames.count))", isOn: $tuning.burst).font(.footnote).disabled(busy) }
             if !tuning.fast { TuningControls(soften: $tuning.soften, amount: $tuning.amount).disabled(busy) }
             if busy {
@@ -376,6 +386,21 @@ struct ZoomableImage: UIViewRepresentable {
     func updateUIView(_ view: View, context: Context) { if view.picture.image !== image { view.picture.image = image } }
 }
 
+struct RawControls: View {
+    @AppStorage("rawOn") private var on = true
+    @AppStorage("rawCount") private var count = 0
+    @AppStorage("rawShort") private var short = true
+    var body: some View {
+        Section {
+            Toggle("Снимать RAW на зуме", isOn: $on)
+            Group {
+                Picker("Сырых кадров", selection: $count) { Text("Сама").tag(0); Text("8").tag(8); Text("16").tag(16) }
+                Toggle("Короткая выдержка", isOn: $short)
+            }.disabled(!on)
+        } header: { Text("RAW") } footer: { Text("На зуме больше 8× телефон снимает серию сырых кадров и сам складывает их, без обработки Apple. «Сама»: 8 кадров при хорошем свете, 16 в темноте. «Короткая выдержка» убирает смаз от дрожания руки. Если RAW не получится, снимок сделается обычным способом.") }
+    }
+}
+
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("enabled") private var enabled = true
@@ -396,6 +421,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 LiveControls()
+                RawControls()
                 Section {
                     Picker("Серия кадров", selection: $burst) {
                         Text("Выкл").tag(0)
@@ -404,7 +430,7 @@ struct SettingsView: View {
                         Text("20").tag(20)
                     }
                     Toggle("Кадры заранее", isOn: $early).disabled(burst == 0)
-                } header: { Text("Съёмка") } footer: { Text("На зуме больше 8× камера снимает серию и складывает её в один кадр: уходит шум, проступает настоящая фактура. Чем больше кадров, тем чище, но дольше держать телефон ровно. «Кадры заранее»: серия копится, пока ты целишься, и снимок делается сразу.") }
+                } header: { Text("Серия без RAW") } footer: { Text("Работает, когда RAW выключен или не получился. На зуме больше 8× камера снимает серию и складывает её в один кадр: уходит шум, проступает настоящая фактура. Чем больше кадров, тем чище, но дольше держать телефон ровно. «Кадры заранее»: серия копится, пока ты целишься, и снимок делается сразу.") }
                 Section {
                     FidelityPicker(fidelity: $fidelity)
                 } header: { Text("Верность камере") } footer: { Text("«Как в жизни»: нейросеть добавляет только то, что мельче разрешения камеры, надписи и номера не трогает. «Фантазия»: рисует смелее, но может исказить буквы и сделать картинку пластиковой.") }

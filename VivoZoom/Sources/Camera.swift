@@ -43,6 +43,8 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
     @Published var ready = false
     @Published var denied = false
     @Published var error: String?
+    /// Hides the viewfinder while the zoom is off for the RAW burst.
+    @Published var cover: UIImage?
 
     let maxDigital = 12.0
     var limit: Double { min(maxDigital, Double(lens?.device.maxAvailableVideoZoomFactor ?? 1)) }
@@ -207,11 +209,12 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
             }
             let now = CACurrentMediaTime()
             // 15 per second are enough, more only warms the phone.
-            if aim.count > 0, aim.digital > aim.native * 1.15, now - ringAt > 0.06 {
+            if aim.count > 0, aim.digital > aim.native * 1.15, now - ringAt > (aim.count > 1 ? 0.06 : 0.2) {
                 ringAt = now
                 ring.append(frame(pixels, side: Self.side(aim.digital, aim.native)))
                 if ring.count > aim.count { ring.removeFirst(ring.count - aim.count) }
             }
+            live.follow(now) { w, h, p in render(pixels, w, h, p) }
             if let (w, h) = live.wants(real: 4032 * aim.native / aim.digital) {
                 let W = CVPixelBufferGetWidth(pixels), H = CVPixelBufferGetHeight(pixels)
                 guard abs(Double(W) / Double(H) - 4.0 / 3) < 0.02 else { return }
@@ -237,7 +240,7 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
             DispatchQueue.main.async { self.refresh(); done(takes) }
         }
     }
-    func capture(full: Bool, burst: Int, done: @escaping (Result<Shot, Error>) -> Void) {
+    func capture(full: Bool, burst: Int, raw: RawTuning, done: @escaping (Result<Shot, Error>) -> Void) {
         guard ready, completion == nil else { return }
         completion = done
         let info = (digital: zoom, total: total)
@@ -253,11 +256,12 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
             else { self.fail(Message("Камера прервана, повтори съёмку")); return }
             if connection.isVideoOrientationSupported { connection.videoOrientation = angle }
             self.pendingZoom = info
+            let native = max(1, Double(device.activeFormat.secondaryNativeResolutionZoomFactors.last ?? 1))
+            if raw.on, info.digital > native * 1.15, self.shootRaw(device, info, native, raw) { return }
             let codec: AVVideoCodecType = self.output.availablePhotoCodecTypes.contains(.hevc) ? .hevc : .jpeg
             let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: codec])
             if let size = Self.dimensions(device, full: full) { settings.maxPhotoDimensions = size }
             journal.log("capture.begin", String(format: "total=%.1f digital=%.2f size=%d", info.total, info.digital, settings.maxPhotoDimensions.width))
-            let native = max(1, Double(device.activeFormat.secondaryNativeResolutionZoomFactors.last ?? 1))
             let count = info.digital > native * 1.15 && self.video.connection(with: .video)?.isActive == true ? burst : 0
             // The burst brings the detail, the photo only light and colour: no need for the slow processing.
             settings.photoQualityPrioritization = count > 0 ? .balanced : .quality
@@ -286,8 +290,33 @@ final class Camera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, A
             }
         }
     }
+    /// Returns false when RAW did not work out, the usual photo is taken then.
+    private func shootRaw(_ device: AVCaptureDevice, _ info: (digital: Double, total: Double), _ native: Double, _ t: RawTuning) -> Bool {
+        let last = frameQueue.sync { () -> Frame? in
+            defer { self.ring = []; self.aim.count = 0 }
+            return self.ring.last
+        }
+        let still = last.flatMap { Enhancer.picture($0) } ?? UIImage()
+        DispatchQueue.main.async { self.cover = still; self.live.update(self.tuning, total: 0, running: false) }
+        do {
+            let (burst, meta) = try RawShooter.shoot(output, device, zoom: info.digital, t) { self.session.isRunning }
+            guard let f = burst.before(2016), let image = Enhancer.picture(f)?.cgImage else { throw Message("Не удалось проявить сырой кадр") }
+            var props = [CFString: Any]()
+            for (k, v) in meta where k != kCGImagePropertyDNGDictionary as String { props[k as CFString] = v }
+            let data = try Enhancer.file(image, props)
+            finish(.success(Shot(data: data, digitalZoom: info.digital / native, title: String(format: "%.1f×", info.total), raw: burst)))
+            return true
+        } catch {
+            journal.error("raw", error)
+            Thread.sleep(forTimeInterval: 0.35)     // the zoom is coming back
+            return false
+        }
+    }
     private func finish(_ result: Result<Shot, Error>) {
-        DispatchQueue.main.async { let done = self.completion; self.completion = nil; done?(result) }
+        DispatchQueue.main.async {
+            if self.cover != nil { self.cover = nil; self.refresh() }
+            let done = self.completion; self.completion = nil; done?(result)
+        }
     }
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         if let error { fail(error); return }
